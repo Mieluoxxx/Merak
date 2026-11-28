@@ -1,0 +1,764 @@
+import {
+  extractCanvasOutline,
+  extractExcalidrawOutline,
+  extractMarkdownOutline,
+  findMarkdownSectionRange,
+  jsonCanvasDocumentSchema,
+  layoutCanvasGraph,
+  layoutExcalidrawGraph,
+  nodeTypeSchema,
+  rankAfter,
+  rankBefore,
+  rankBetween,
+  sliceTextByLines,
+  type CanvasGraphInput,
+  type ExcalidrawGraphInput,
+  type NodeDetailDto,
+} from "@merak/shared";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { AppServices, AuthContext } from "../../services/types.js";
+import {
+  McpNotFoundError,
+  McpScopeError,
+  McpValidationError,
+  ToolReceipt,
+  runTool,
+} from "../errors.js";
+import {
+  assertSpaceAccess,
+  assertWritePermission,
+  isWriteAllowed,
+} from "../scopes.js";
+import {
+  getSiblingsForParent,
+  isDescendantInTree,
+  findNodeInTree,
+  toNodeReceiptSummary,
+  verifyParentNode,
+} from "./shared.js";
+
+const SMALL_NODE_AUTO_FULL_CHARS = 4000;
+const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
+interface IdempotencyEntry {
+  expiresAtMs: number;
+  receipt: Record<string, unknown>;
+}
+
+const batchCreateIdempotencyCache = new Map<string, IdempotencyEntry>();
+
+function pruneIdempotencyCache(nowMs = Date.now()): void {
+  for (const [key, entry] of batchCreateIdempotencyCache.entries()) {
+    if (entry.expiresAtMs <= nowMs) {
+      batchCreateIdempotencyCache.delete(key);
+    }
+  }
+}
+
+function extractHtmlOutline(html: string): {
+  totalLines: number;
+  totalChars: number;
+  title: string | null;
+  elementIds: Array<{ id: string; line: number }>;
+} {
+  const normalized = html.replace(/\r\n/g, "\n");
+  const lines = normalized === "" ? [] : normalized.split("\n");
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(normalized);
+  const elementIds: Array<{ id: string; line: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const idRegex = /\bid\s*=\s*["']([^"']+)["']/gi;
+    for (const match of lines[i]!.matchAll(idRegex)) {
+      if (match[1]) {
+        elementIds.push({ id: match[1], line: i + 1 });
+      }
+    }
+  }
+  return {
+    totalLines: lines.length,
+    totalChars: normalized.length,
+    title: titleMatch?.[1]?.trim() ?? null,
+    elementIds: elementIds.slice(0, 80),
+  };
+}
+
+function computeLineDiff(beforeText: string, afterText: string): string {
+  const a = beforeText.replace(/\r\n/g, "\n").split("\n");
+  const b = afterText.replace(/\r\n/g, "\n").split("\n");
+  const maxLines = 400;
+  if (a.length > maxLines || b.length > maxLines) {
+    return `Content too large for inline line diff (${a.length} -> ${b.length} lines). Use read_node(mode: "slice") or node_revisions(action: "get").`;
+  }
+
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const removed = a.slice(prefix, a.length - suffix);
+  const added = b.slice(prefix, b.length - suffix);
+  if (removed.length === 0 && added.length === 0) {
+    return "(no content differences)";
+  }
+
+  const out: string[] = [`@@ line ${prefix + 1} @@`];
+  for (const line of removed) out.push(`- ${line}`);
+  for (const line of added) out.push(`+ ${line}`);
+  return out.join("\n");
+}
+
+function replaceDirectiveRefs(
+  content: string,
+  refMap: Map<string, NodeDetailDto>,
+): string {
+  let next = content;
+  for (const [ref, created] of refMap.entries()) {
+    const token = `$${ref}`;
+    if (!next.includes(token)) continue;
+    next = next.split(`"${token}"`).join(`"${created.id}"`);
+    next = next.split(`'${token}'`).join(`'${created.id}'`);
+  }
+  return next;
+}
+
+const createItemSchema = z.object({
+  ref: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional temporary reference key (e.g. "arch") usable as parentRef or "$arch" in embeds.'),
+  parentId: z.string().min(1).nullable().optional().describe("Existing parent node ID."),
+  parentRef: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe("Temporary ref of another item in this same call to nest under."),
+  type: nodeTypeSchema,
+  title: z.string().trim().min(1).max(200),
+  icon: z.string().trim().max(64).nullable().optional(),
+  content: z.string().optional(),
+  excalidrawGraph: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe("Optional semantic graph object for type='excalidraw' (auto-laid-out on server)."),
+  canvasGraph: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe("Optional semantic graph object for type='canvas' (auto-laid-out on server)."),
+});
+
+export function registerNodeTools(
+  server: McpServer,
+  services: AppServices,
+  ctx: AuthContext,
+): void {
+  server.registerTool(
+    "read_node",
+    {
+      title: "Read Node (Progressive Modes)",
+      description:
+        "Read a node with progressive token control: 'meta' (version/sizes only), 'outline' (headings, directives, or denoised diagram elements), 'slice' (by startLine/endLine, sectionHeading, or elementIds), or 'full'. Auto-picks 'outline' for large nodes (>4KB) when mode is omitted.",
+      inputSchema: {
+        nodeId: z.string().min(1).describe("Target node ID."),
+        mode: z
+          .enum(["meta", "outline", "slice", "full"])
+          .optional()
+          .describe("Read granularity. Defaults to 'full' for <=4KB nodes or 'outline' for larger nodes."),
+        startLine: z.number().int().min(1).optional().describe("1-based start line for mode='slice'."),
+        endLine: z.number().int().min(1).optional().describe("1-based end line for mode='slice'."),
+        sectionHeading: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Markdown heading title to slice for doc nodes."),
+        elementIds: z
+          .array(z.string().min(1))
+          .min(1)
+          .optional()
+          .describe("Specific Excalidraw/Canvas element IDs to inspect in mode='slice'."),
+        includeComments: z
+          .boolean()
+          .optional()
+          .describe("When true, include open comment threads attached to this node."),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+    },
+    async ({ nodeId, mode, startLine, endLine, sectionHeading, elementIds, includeComments }) =>
+      runTool(async () => {
+        const node = await services.nodes.getNode(ctx, nodeId);
+        if (!node) {
+          throw new McpNotFoundError(`Node "${nodeId}" not found.`);
+        }
+        assertSpaceAccess(ctx, node.spaceId, "read_node");
+
+        const hasSliceFilter =
+          startLine !== undefined ||
+          endLine !== undefined ||
+          sectionHeading !== undefined ||
+          (elementIds !== undefined && elementIds.length > 0);
+
+        const effectiveMode =
+          mode ??
+          (hasSliceFilter
+            ? "slice"
+            : node.content.length <= SMALL_NODE_AUTO_FULL_CHARS
+              ? "full"
+              : "outline");
+
+        const openComments = includeComments
+          ? await services.comments.listThreads(ctx, nodeId, { includeResolved: false })
+          : undefined;
+
+        const baseMeta = {
+          ...toNodeReceiptSummary(node),
+          parentId: node.parentId,
+          icon: node.icon,
+          hasChildren: node.hasChildren,
+          updatedBy: node.updatedBy,
+          totalChars: node.content.length,
+          totalLines:
+            node.content === "" ? 0 : node.content.replace(/\r\n/g, "\n").split("\n").length,
+          ...(openComments ? { openComments } : {}),
+        };
+
+        if (effectiveMode === "meta") {
+          return new ToolReceipt(baseMeta, baseMeta);
+        }
+
+        if (effectiveMode === "outline") {
+          let outline: unknown;
+          if (node.type === "doc") {
+            outline = extractMarkdownOutline(node.content);
+          } else if (node.type === "excalidraw") {
+            outline = extractExcalidrawOutline(node.content);
+          } else if (node.type === "canvas") {
+            outline = extractCanvasOutline(node.content);
+          } else if (node.type === "html") {
+            outline = extractHtmlOutline(node.content);
+          } else {
+            outline = { note: "Folder node has no text body." };
+          }
+          const payload = {
+            ...baseMeta,
+            mode: "outline",
+            outline,
+            hint: 'Use read_node(mode: "slice", ...) or read_node(mode: "full") to inspect specific sections or lines.',
+          };
+          return new ToolReceipt(payload, payload);
+        }
+
+        if (effectiveMode === "slice") {
+          if (node.type === "excalidraw" && elementIds && elementIds.length > 0) {
+            const idSet = new Set(elementIds);
+            const parsed = JSON.parse(node.content || '{"elements":[]}') as {
+              elements?: Array<Record<string, unknown>>;
+            };
+            const matched = (parsed.elements ?? []).filter((el) => {
+              if (!el || el.isDeleted === true) return false;
+              const id = typeof el.id === "string" ? el.id : "";
+              const containerId = typeof el.containerId === "string" ? el.containerId : "";
+              return idSet.has(id) || idSet.has(containerId);
+            });
+            const payload = { ...baseMeta, mode: "slice", elements: matched };
+            return new ToolReceipt(payload, payload);
+          }
+
+          if (node.type === "canvas" && elementIds && elementIds.length > 0) {
+            const idSet = new Set(elementIds);
+            const parsed = jsonCanvasDocumentSchema.parse(
+              JSON.parse(node.content || '{"nodes":[],"edges":[]}'),
+            );
+            const matchedNodes = parsed.nodes.filter((n) => idSet.has(n.id));
+            const matchedEdges = parsed.edges.filter(
+              (e) => idSet.has(e.fromNode) || idSet.has(e.toNode),
+            );
+            const payload = {
+              ...baseMeta,
+              mode: "slice",
+              nodes: matchedNodes,
+              edges: matchedEdges,
+            };
+            return new ToolReceipt(payload, payload);
+          }
+
+          let sliceStart = startLine;
+          let sliceEnd = endLine;
+          if (node.type === "doc" && sectionHeading) {
+            const range = findMarkdownSectionRange(node.content, sectionHeading);
+            if (!range) {
+              const outline = extractMarkdownOutline(node.content);
+              throw new McpNotFoundError(
+                `Section "${sectionHeading}" not found. Available headings: ${outline.headings.map((h) => h.heading).join(", ") || "(none)"}`,
+              );
+            }
+            sliceStart = range.startLine;
+            sliceEnd = range.endLine;
+          }
+
+          const sliced = sliceTextByLines(node.content, sliceStart, sliceEnd);
+          const payload = { ...baseMeta, mode: "slice", ...sliced };
+          return new ToolReceipt(payload, payload);
+        }
+
+        const numbered =
+          node.type === "doc" || node.type === "html"
+            ? sliceTextByLines(node.content, 1, Number.MAX_SAFE_INTEGER).text
+            : node.content;
+        const payload = { ...baseMeta, mode: "full", content: numbered };
+        return new ToolReceipt(payload, { ...baseMeta, mode: "full", content: node.content });
+      }),
+  );
+
+  if (isWriteAllowed(ctx)) {
+    server.registerTool(
+      "create_nodes",
+      {
+        title: "Create Single or Batch Tree of Nodes",
+        description:
+          'Create one or more nodes (doc, excalidraw, html, canvas, folder) in a single turn. Supports $ref placeholders for parentRef, ::child{node="$ref"}, ::embed{node="$ref"}, and Canvas nodeId: "$ref", plus idempotencyKey.',
+        inputSchema: {
+          spaceId: z.string().min(1).describe("Target space ID."),
+          items: z
+            .array(createItemSchema)
+            .min(1)
+            .max(30)
+            .describe("One or more nodes to create."),
+          idempotencyKey: z
+            .string()
+            .trim()
+            .min(1)
+            .max(128)
+            .optional()
+            .describe("Optional idempotency key (10 min TTL) to prevent duplicate creation on retry."),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+        },
+      },
+      async ({ spaceId, items, idempotencyKey }) =>
+        runTool(async () => {
+          assertWritePermission(ctx, "create_nodes");
+          assertSpaceAccess(ctx, spaceId, "create_nodes");
+
+          pruneIdempotencyCache();
+          const cacheKey = idempotencyKey
+            ? `${ctx.orgId}:${ctx.userId}:${spaceId}:${idempotencyKey}`
+            : null;
+          if (cacheKey) {
+            const cached = batchCreateIdempotencyCache.get(cacheKey);
+            if (cached) {
+              return new ToolReceipt(
+                { ...cached.receipt, deduplicated: true },
+                { ...cached.receipt, deduplicated: true },
+              );
+            }
+          }
+
+          const refIndex = new Map<string, number>();
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i]!;
+            if (item.ref) {
+              if (refIndex.has(item.ref)) {
+                throw new McpValidationError(`Duplicate ref "${item.ref}" in items.`);
+              }
+              refIndex.set(item.ref, i);
+            }
+            if (item.parentId && item.parentRef) {
+              throw new McpValidationError(
+                `Item #${i + 1} ("${item.title}") cannot specify both parentId and parentRef.`,
+              );
+            }
+          }
+
+          // Topological sort so parentRef items are always created before their children.
+          const inDegree = new Array<number>(items.length).fill(0);
+          const childrenOf = new Map<number, number[]>();
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i]!;
+            if (item.parentRef) {
+              const pIdx = refIndex.get(item.parentRef);
+              if (pIdx === undefined) {
+                throw new McpValidationError(
+                  `Item #${i + 1} references unknown parentRef "${item.parentRef}".`,
+                );
+              }
+              if (pIdx === i) {
+                throw new McpValidationError(`Item "${item.ref}" cannot reference itself as parentRef.`);
+              }
+              inDegree[i] = 1;
+              const list = childrenOf.get(pIdx) ?? [];
+              list.push(i);
+              childrenOf.set(pIdx, list);
+            } else if (item.parentId) {
+              await verifyParentNode(services, ctx, spaceId, item.parentId, "create_nodes");
+            }
+          }
+
+          const order: number[] = [];
+          const queue: number[] = [];
+          for (let i = 0; i < items.length; i++) {
+            if (inDegree[i] === 0) queue.push(i);
+          }
+          while (queue.length > 0) {
+            const idx = queue.shift()!;
+            order.push(idx);
+            for (const childIdx of childrenOf.get(idx) ?? []) {
+              inDegree[childIdx]!--;
+              if (inDegree[childIdx] === 0) queue.push(childIdx);
+            }
+          }
+          if (order.length !== items.length) {
+            throw new McpValidationError("Cycle detected in parentRef dependencies.");
+          }
+
+          const refMap = new Map<string, NodeDetailDto>();
+          const createdNodes: NodeDetailDto[] = [];
+          const pendingResolution: Array<{ node: NodeDetailDto; rawContent: string }> = [];
+
+          for (const idx of order) {
+            const item = items[idx]!;
+            const resolvedParentId = item.parentRef
+              ? refMap.get(item.parentRef)!.id
+              : (item.parentId ?? null);
+
+            let rawContent = item.content ?? "";
+            if (item.type === "excalidraw" && item.excalidrawGraph) {
+              rawContent = JSON.stringify(
+                layoutExcalidrawGraph(item.excalidrawGraph as unknown as ExcalidrawGraphInput),
+              );
+            } else if (item.type === "canvas" && item.canvasGraph) {
+              rawContent = JSON.stringify(
+                layoutCanvasGraph(item.canvasGraph as unknown as CanvasGraphInput),
+              );
+            }
+
+            const resolvedNow = replaceDirectiveRefs(rawContent, refMap);
+            const created = await services.nodes.createNode(ctx, {
+              spaceId,
+              parentId: resolvedParentId,
+              type: item.type,
+              title: item.title,
+              icon: item.icon ?? null,
+              content: resolvedNow,
+            });
+
+            if (item.ref) {
+              refMap.set(item.ref, created);
+            }
+            createdNodes.push(created);
+
+            if (rawContent.includes("$")) {
+              pendingResolution.push({ node: created, rawContent });
+            }
+          }
+
+          // Pass 2: resolve forward $ref placeholders (e.g. a parent doc embedding its newly created child).
+          if (refMap.size > 0) {
+            for (let i = 0; i < pendingResolution.length; i++) {
+              const entry = pendingResolution[i]!;
+              const fullyResolved = replaceDirectiveRefs(entry.rawContent, refMap);
+              if (fullyResolved !== entry.node.content) {
+                const updated = await services.nodes.updateNode(ctx, entry.node.id, {
+                  content: fullyResolved,
+                  expectedVersion: entry.node.version,
+                });
+                const idx = createdNodes.findIndex((n) => n.id === updated.id);
+                if (idx !== -1) createdNodes[idx] = updated;
+              }
+            }
+          }
+
+          const refs: Record<string, string> = {};
+          for (const [ref, node] of refMap.entries()) {
+            refs[ref] = node.id;
+          }
+
+          const receipt = {
+            createdCount: createdNodes.length,
+            nodes: createdNodes.map((n) => toNodeReceiptSummary(n)),
+            ...(Object.keys(refs).length > 0 ? { refs } : {}),
+          };
+
+          if (cacheKey) {
+            batchCreateIdempotencyCache.set(cacheKey, {
+              expiresAtMs: Date.now() + IDEMPOTENCY_TTL_MS,
+              receipt,
+            });
+          }
+
+          return new ToolReceipt(receipt, receipt);
+        }),
+    );
+
+    server.registerTool(
+      "manage_node",
+      {
+        title: "Rename, Move, Soft-Delete, or Restore Node",
+        description:
+          "Perform structural node lifecycle operations: rename/icon change, move/reorder (LexoRank via beforeNodeId/afterNodeId), soft delete (recoverable), restore from trash, or list_trash.",
+        inputSchema: {
+          action: z
+            .enum(["rename", "move", "delete", "restore", "list_trash"])
+            .describe("Structural operation."),
+          nodeId: z.string().min(1).optional().describe("Target node ID (required except for list_trash)."),
+          spaceId: z.string().min(1).optional().describe("Optional space ID filter for list_trash."),
+          title: z.string().trim().min(1).max(200).optional().describe("New title for action='rename'."),
+          icon: z.string().trim().max(64).nullable().optional().describe("New icon for action='rename'."),
+          parentId: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe("New parent node ID (or null for root) for action='move'."),
+          beforeNodeId: z.string().min(1).optional().describe("Place immediately before this sibling."),
+          afterNodeId: z.string().min(1).optional().describe("Place immediately after this sibling."),
+          expectedVersion: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe("Optional optimistic concurrency version for rename."),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+        },
+      },
+      async ({
+        action,
+        nodeId,
+        spaceId,
+        title,
+        icon,
+        parentId,
+        beforeNodeId,
+        afterNodeId,
+        expectedVersion,
+      }) =>
+        runTool(async () => {
+          assertWritePermission(ctx, "manage_node");
+
+          if (action === "list_trash") {
+            if (spaceId) assertSpaceAccess(ctx, spaceId, "manage_node");
+            const trashed = await services.nodes.listTrash(ctx, spaceId);
+            const summary = {
+              count: trashed.length,
+              items: trashed.map((n) => ({
+                id: n.id,
+                spaceId: n.spaceId,
+                type: n.type,
+                title: n.title,
+                deletedAt: n.deletedAt,
+              })),
+            };
+            return new ToolReceipt(summary, summary);
+          }
+
+          if (!nodeId) {
+            throw new McpValidationError(`"nodeId" is required when action="${action}".`);
+          }
+
+          if (action === "restore") {
+            const restored = await services.nodes.restoreNode(ctx, nodeId);
+            const receipt = { action: "restored", node: toNodeReceiptSummary(restored) };
+            return new ToolReceipt(receipt, receipt);
+          }
+
+          const existing = await services.nodes.getNode(ctx, nodeId);
+          if (!existing) {
+            throw new McpNotFoundError(`Node "${nodeId}" not found.`);
+          }
+          assertSpaceAccess(ctx, existing.spaceId, "manage_node");
+
+          if (action === "rename") {
+            if (title === undefined && icon === undefined) {
+              throw new McpValidationError('Provide "title" and/or "icon" when action="rename".');
+            }
+            const updated = await services.nodes.updateNode(ctx, nodeId, {
+              title,
+              icon,
+              expectedVersion,
+            });
+            const receipt = { action: "renamed", node: toNodeReceiptSummary(updated) };
+            return new ToolReceipt(receipt, receipt);
+          }
+
+          if (action === "delete") {
+            await services.nodes.softDeleteNode(ctx, nodeId);
+            const receipt = {
+              action: "soft_deleted",
+              nodeId,
+              spaceId: existing.spaceId,
+              recoverable: true,
+            };
+            return new ToolReceipt(receipt, receipt);
+          }
+
+          // action === "move"
+          const targetParentId = parentId ?? null;
+          if (targetParentId === nodeId) {
+            throw new McpValidationError(`Cannot move node "${nodeId}" under itself.`);
+          }
+          if (targetParentId !== null) {
+            await verifyParentNode(services, ctx, existing.spaceId, targetParentId, "manage_node");
+          }
+
+          const tree = await services.nodes.getTree(ctx, existing.spaceId);
+          const existingInTree = findNodeInTree(tree, nodeId);
+          if (existingInTree && targetParentId !== null && isDescendantInTree(existingInTree, targetParentId)) {
+            throw new McpValidationError(
+              `Cannot move node "${nodeId}" under its own descendant "${targetParentId}".`,
+            );
+          }
+
+          const siblings = getSiblingsForParent(tree, targetParentId, nodeId);
+          let sortOrder: string;
+
+          if (afterNodeId && beforeNodeId) {
+            const afterNode = siblings.find((item) => item.id === afterNodeId);
+            const beforeNode = siblings.find((item) => item.id === beforeNodeId);
+            if (!afterNode) {
+              throw new McpValidationError(
+                `Sibling afterNodeId "${afterNodeId}" was not found under target parent.`,
+              );
+            }
+            if (!beforeNode) {
+              throw new McpValidationError(
+                `Sibling beforeNodeId "${beforeNodeId}" was not found under target parent.`,
+              );
+            }
+            if (afterNode.sortOrder >= beforeNode.sortOrder) {
+              throw new McpValidationError(
+                `Invalid sibling bounds: afterNodeId "${afterNodeId}" is not ordered before beforeNodeId "${beforeNodeId}".`,
+              );
+            }
+            sortOrder = rankBetween(afterNode.sortOrder, beforeNode.sortOrder);
+          } else if (beforeNodeId) {
+            const idx = siblings.findIndex((item) => item.id === beforeNodeId);
+            if (idx === -1) {
+              throw new McpValidationError(
+                `Sibling beforeNodeId "${beforeNodeId}" was not found under target parent.`,
+              );
+            }
+            const prevOrder = idx > 0 ? siblings[idx - 1]!.sortOrder : null;
+            sortOrder = prevOrder
+              ? rankBetween(prevOrder, siblings[idx]!.sortOrder)
+              : rankBefore(siblings[idx]!.sortOrder);
+          } else if (afterNodeId) {
+            const idx = siblings.findIndex((item) => item.id === afterNodeId);
+            if (idx === -1) {
+              throw new McpValidationError(
+                `Sibling afterNodeId "${afterNodeId}" was not found under target parent.`,
+              );
+            }
+            const prevOrder = siblings[idx]!.sortOrder;
+            const nextOrder = idx + 1 < siblings.length ? siblings[idx + 1]!.sortOrder : null;
+            sortOrder = nextOrder ? rankBetween(prevOrder, nextOrder) : rankAfter(prevOrder);
+          } else {
+            const lastOrder = siblings.at(-1)?.sortOrder ?? null;
+            sortOrder = rankAfter(lastOrder);
+          }
+
+          const moved = await services.nodes.moveNode(ctx, nodeId, {
+            parentId: targetParentId,
+            sortOrder,
+          });
+          const receipt = { action: "moved", node: toNodeReceiptSummary(moved) };
+          return new ToolReceipt(receipt, receipt);
+        }),
+    );
+  }
+
+  const writeAllowed = isWriteAllowed(ctx);
+  server.registerTool(
+    "node_revisions",
+    {
+      title: "Inspect or Restore Node Revisions",
+      description: writeAllowed
+        ? "List revision snapshots, inspect or diff a prior version against current content, or restore a previous revision."
+        : "List revision snapshots and inspect or diff a prior version against current content (read-only).",
+      inputSchema: {
+        action: writeAllowed
+          ? z.enum(["list", "get", "diff", "restore"])
+          : z.enum(["list", "get", "diff"]),
+        nodeId: z.string().min(1).describe("Target node ID."),
+        revisionId: z.string().min(1).optional().describe("Specific revision ID (rev_...)."),
+        version: z.number().int().positive().optional().describe("Specific version number."),
+        limit: z.number().int().min(1).max(50).optional().describe("Maximum revisions to list."),
+      },
+      annotations: {
+        readOnlyHint: !writeAllowed,
+        destructiveHint: false,
+      },
+    },
+    async ({ action, nodeId, revisionId, version, limit }) =>
+      runTool(async () => {
+        const node = await services.nodes.getNode(ctx, nodeId);
+        if (!node) {
+          throw new McpNotFoundError(`Node "${nodeId}" not found.`);
+        }
+        assertSpaceAccess(ctx, node.spaceId, "node_revisions");
+
+        if (action === "list") {
+          const revisions = await services.nodes.listRevisions(ctx, nodeId, limit ?? 20);
+          const payload = { nodeId, currentVersion: node.version, revisions };
+          return new ToolReceipt(payload, payload);
+        }
+
+        const key = revisionId ?? version;
+        if (key === undefined) {
+          throw new McpValidationError(
+            `Provide either "revisionId" or "version" when action="${action}".`,
+          );
+        }
+
+        const actionName: string = action;
+        if (actionName === "restore") {
+          if (!writeAllowed) {
+            throw new McpScopeError('Restoring a revision requires "write" permission.');
+          }
+          const restored = await services.nodes.restoreRevision(ctx, nodeId, key);
+          const receipt = {
+            action: "restored",
+            restoredFrom: key,
+            node: toNodeReceiptSummary(restored),
+          };
+          return new ToolReceipt(receipt, receipt);
+        }
+
+        const rev = await services.nodes.getRevision(ctx, nodeId, key);
+        if (!rev) {
+          throw new McpNotFoundError(`Revision "${String(key)}" not found for node "${nodeId}".`);
+        }
+
+        if (actionName === "diff") {
+          const diff = computeLineDiff(rev.content, node.content);
+          const payload = {
+            nodeId,
+            fromVersion: rev.version,
+            toVersion: node.version,
+            diff,
+          };
+          return new ToolReceipt(payload, payload);
+        }
+
+        return new ToolReceipt({ revision: rev }, { revision: rev });
+      }),
+  );
+}

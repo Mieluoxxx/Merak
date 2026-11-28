@@ -8,6 +8,7 @@ import {
   Check,
   MessageSquare,
   MessageSquarePlus,
+  MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -128,6 +129,41 @@ export function resolveThreadBlockId(
 
   const fallbackIndex = Math.max(0, Math.min(thread.blockIndex, flatBlocks.length - 1));
   return flatBlocks[fallbackIndex]?.id ?? null;
+}
+
+function resolveHoveredBlockByPoint(
+  clientX: number,
+  clientY: number,
+  canvasEl: HTMLElement,
+  blockMetrics: Map<string, BlockRectMetric>,
+): string | null {
+  if (blockMetrics.size === 0) return null;
+  const canvasRect = canvasEl.getBoundingClientRect();
+  const x = clientX - canvasRect.left;
+  const y = clientY - canvasRect.top;
+
+  let bestId: string | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const [id, metric] of blockMetrics.entries()) {
+    if (y < metric.top - 8 || y > metric.bottom + 8) continue;
+    if (x < metric.left - 56 || x > metric.right + 56) continue;
+
+    const dx =
+      x >= metric.left && x <= metric.right + 40
+        ? 0
+        : x < metric.left
+          ? metric.left - x
+          : x - (metric.right + 40);
+    const dy = Math.abs(y - (metric.top + metric.bottom) / 2);
+    const score = dx * 1000 + dy;
+    if (score < bestScore) {
+      bestScore = score;
+      bestId = id;
+    }
+  }
+
+  return bestId;
 }
 
 function getBlockContainerElement(container: HTMLElement, blockId: string): HTMLElement | null {
@@ -263,9 +299,30 @@ function CommentThreadCard({
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(null);
 
   const cardRef = useRef<HTMLDivElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!openMenuMessageId) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-merak-comment-menu-root="true"]')) return;
+      setOpenMenuMessageId(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpenMenuMessageId(null);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openMenuMessageId]);
 
   useEffect(() => {
     const el = cardRef.current;
@@ -313,6 +370,7 @@ function CommentThreadCard({
   );
 
   const startEdit = useCallback((message: CommentMessageDto) => {
+    setOpenMenuMessageId(null);
     setEditingMessageId(message.id);
     setEditDraft(message.body);
   }, []);
@@ -365,37 +423,12 @@ function CommentThreadCard({
                   <span className="merak-comment-time">{formatRelativeTime(message.createdAt)}</span>
                 </div>
 
-                {!readOnly ? (
-                  <div className="merak-comment-actions">
-                    {isOwn && !isEditing ? (
-                      <>
-                        <button
-                          type="button"
-                          className="merak-comment-action-btn"
-                          aria-label="Edit comment"
-                          title="Edit"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            startEdit(message);
-                          }}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="merak-comment-action-btn"
-                          aria-label="Delete comment"
-                          title="Delete"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void onDeleteMessage(thread.id, message.id);
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </>
-                    ) : null}
-
+                {!readOnly && !isEditing ? (
+                  <div
+                    className="merak-comment-action-pill"
+                    data-merak-comment-menu-root="true"
+                    data-open={openMenuMessageId === message.id ? "true" : undefined}
+                  >
                     {isFirst ? (
                       <button
                         type="button"
@@ -404,6 +437,7 @@ function CommentThreadCard({
                         title={thread.status === "resolved" ? "Reopen" : "Resolve"}
                         onClick={(event) => {
                           event.stopPropagation();
+                          setOpenMenuMessageId(null);
                           void onResolveToggle(thread);
                         }}
                       >
@@ -411,19 +445,76 @@ function CommentThreadCard({
                       </button>
                     ) : null}
 
-                    {isFirst && !isOwn && currentUserId !== null && thread.createdBy === currentUserId ? (
+                    {isOwn || (isFirst && currentUserId !== null && thread.createdBy === currentUserId) ? (
                       <button
                         type="button"
                         className="merak-comment-action-btn"
-                        aria-label="Delete thread"
-                        title="Delete thread"
+                        aria-label="More comment actions"
+                        aria-haspopup="menu"
+                        aria-expanded={openMenuMessageId === message.id}
+                        title="More actions"
                         onClick={(event) => {
                           event.stopPropagation();
-                          void onDeleteThread(thread.id);
+                          setOpenMenuMessageId((prev) => (prev === message.id ? null : message.id));
                         }}
                       >
-                        <Trash2 size={12} />
+                        <MoreHorizontal size={13} />
                       </button>
+                    ) : null}
+
+                    {openMenuMessageId === message.id ? (
+                      <div
+                        className="merak-comment-more-menu"
+                        role="menu"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {isOwn ? (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="merak-comment-more-item"
+                              onClick={() => startEdit(message)}
+                            >
+                              <Pencil size={13} />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="merak-comment-more-item"
+                              data-danger="true"
+                              onClick={() => {
+                                setOpenMenuMessageId(null);
+                                void onDeleteMessage(thread.id, message.id);
+                              }}
+                            >
+                              <Trash2 size={13} />
+                              <span>
+                                {isFirst && thread.messages.length === 1 ? "Delete" : "Delete comment"}
+                              </span>
+                            </button>
+                          </>
+                        ) : null}
+
+                        {isFirst &&
+                        (thread.messages.length > 1 ||
+                          (!isOwn && currentUserId !== null && thread.createdBy === currentUserId)) ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="merak-comment-more-item"
+                            data-danger="true"
+                            onClick={() => {
+                              setOpenMenuMessageId(null);
+                              void onDeleteThread(thread.id);
+                            }}
+                          >
+                            <Trash2 size={13} />
+                            <span>Delete thread</span>
+                          </button>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
@@ -644,6 +735,7 @@ export interface MarkdownBlockCommentsProps {
   activeThreadId: string | null;
   onActiveThreadIdChange: (threadId: string | null) => void;
   onRailActiveChange: (active: boolean) => void;
+  commentRequest?: { blockId: string; seq: number } | null;
 }
 
 export function MarkdownBlockComments({
@@ -659,6 +751,7 @@ export function MarkdownBlockComments({
   activeThreadId,
   onActiveThreadIdChange,
   onRailActiveChange,
+  commentRequest = null,
 }: MarkdownBlockCommentsProps) {
   const queryClient = useQueryClient();
   const session = useSession();
@@ -678,6 +771,8 @@ export function MarkdownBlockComments({
 
   const pinnedBlockMapRef = useRef<Map<string, string>>(new Map());
   const hideHoverTimerRef = useRef<number | null>(null);
+  const geometryRef = useRef(geometry);
+  geometryRef.current = geometry;
 
   useEffect(() => {
     pinnedBlockMapRef.current.clear();
@@ -900,13 +995,33 @@ export function MarkdownBlockComments({
         return;
       }
 
-      const block = target.closest<HTMLElement>('[data-node-type="blockContainer"][data-id]');
-      const nextId = block?.getAttribute("data-id") ?? null;
-      if (hideHoverTimerRef.current !== null) {
-        window.clearTimeout(hideHoverTimerRef.current);
-        hideHoverTimerRef.current = null;
+      const directBlock = target.closest<HTMLElement>('[data-node-type="blockContainer"][data-id]');
+      const nextId =
+        directBlock?.getAttribute("data-id") ??
+        (canvasRef.current
+          ? resolveHoveredBlockByPoint(
+              event.clientX,
+              event.clientY,
+              canvasRef.current,
+              geometryRef.current.blockMetrics,
+            )
+          : null);
+
+      if (nextId !== null) {
+        if (hideHoverTimerRef.current !== null) {
+          window.clearTimeout(hideHoverTimerRef.current);
+          hideHoverTimerRef.current = null;
+        }
+        setHoveredBlockId((prev) => (prev === nextId ? prev : nextId));
+        return;
       }
-      setHoveredBlockId((prev) => (prev === nextId ? prev : nextId));
+
+      if (hideHoverTimerRef.current === null) {
+        hideHoverTimerRef.current = window.setTimeout(() => {
+          hideHoverTimerRef.current = null;
+          setHoveredBlockId(null);
+        }, 200);
+      }
     };
 
     const handlePointerLeave = () => {
@@ -916,12 +1031,17 @@ export function MarkdownBlockComments({
       hideHoverTimerRef.current = window.setTimeout(() => {
         hideHoverTimerRef.current = null;
         setHoveredBlockId(null);
-      }, 120);
+      }, 200);
     };
 
     const handleClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!target || target.closest('[data-merak-comments="true"]')) return;
+      if (
+        !target ||
+        target.closest('[data-merak-comments="true"], [data-merak-popover="block"], .bn-side-menu')
+      ) {
+        return;
+      }
       const block = target.closest<HTMLElement>('[data-node-type="blockContainer"][data-id]');
       const blockId = block?.getAttribute("data-id");
       if (blockId) {
@@ -1016,6 +1136,20 @@ export function MarkdownBlockComments({
     [canUseSideRail, onActiveThreadIdChange, readOnly],
   );
 
+  useEffect(() => {
+    if (!commentRequest?.blockId || readOnly) return;
+    handleOpenComposerForBlock(commentRequest.blockId);
+    const scrollEl = scrollContainerRef.current;
+    if (!scrollEl) return;
+    const el = getBlockContainerElement(scrollEl, commentRequest.blockId);
+    if (!el) return;
+    const elRect = el.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    if (elRect.top < scrollRect.top + 24 || elRect.bottom > scrollRect.bottom - 24) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [commentRequest?.seq, commentRequest?.blockId, handleOpenComposerForBlock, readOnly, scrollContainerRef]);
+
   const handleCreateComment = useCallback(
     async (body: string) => {
       const targetBlockId = composerBlockId;
@@ -1068,24 +1202,40 @@ export function MarkdownBlockComments({
 
   const handleDeleteMessage = useCallback(
     async (threadId: string, messageId: string) => {
+      const targetBlock = threadAnchors.threadToBlock.get(threadId);
+      const remainingOnBlock = targetBlock
+        ? (threadAnchors.byBlock.get(targetBlock) ?? []).filter((t) => t.id !== threadId)
+        : [];
       const res = await deleteCommentMessage(nodeId, threadId, messageId);
-      if (res.threadDeleted && activeThreadId === threadId) {
-        onActiveThreadIdChange(null);
+      if (res.threadDeleted) {
+        if (activeThreadId === threadId) {
+          onActiveThreadIdChange(null);
+        }
+        if (targetBlock && openPopoverBlockId === targetBlock && remainingOnBlock.length === 0) {
+          setOpenPopoverBlockId(null);
+        }
       }
       await invalidateComments();
     },
-    [activeThreadId, invalidateComments, nodeId, onActiveThreadIdChange],
+    [activeThreadId, invalidateComments, nodeId, onActiveThreadIdChange, openPopoverBlockId, threadAnchors],
   );
 
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
+      const targetBlock = threadAnchors.threadToBlock.get(threadId);
+      const remainingOnBlock = targetBlock
+        ? (threadAnchors.byBlock.get(targetBlock) ?? []).filter((t) => t.id !== threadId)
+        : [];
       await deleteCommentThread(nodeId, threadId);
       if (activeThreadId === threadId) {
         onActiveThreadIdChange(null);
       }
+      if (targetBlock && openPopoverBlockId === targetBlock && remainingOnBlock.length === 0) {
+        setOpenPopoverBlockId(null);
+      }
       await invalidateComments();
     },
-    [activeThreadId, invalidateComments, nodeId, onActiveThreadIdChange],
+    [activeThreadId, invalidateComments, nodeId, onActiveThreadIdChange, openPopoverBlockId, threadAnchors],
   );
 
   const placedRailCards = useMemo((): PlacedRailCard[] => {
@@ -1184,10 +1334,10 @@ export function MarkdownBlockComments({
           type="button"
           className="merak-comment-add-btn"
           aria-label="Add comment"
-          title="Comment"
+          title="Comment (⌘⇧M)"
           style={{
-            top: `${Math.max(4, hoveredMetric.top + 3)}px`,
-            left: `${hoveredMetric.right + 10}px`,
+            top: `${Math.max(4, hoveredMetric.top + 2)}px`,
+            left: `${hoveredMetric.right + 6}px`,
           }}
           onMouseEnter={() => {
             if (hideHoverTimerRef.current !== null) {
@@ -1195,6 +1345,7 @@ export function MarkdownBlockComments({
               hideHoverTimerRef.current = null;
             }
           }}
+          onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();
             handleOpenComposerForBlock(hoveredBlockId);
@@ -1220,11 +1371,12 @@ export function MarkdownBlockComments({
                 aria-expanded={isOpen}
                 aria-label={`${blockThreads.length} comments on block`}
                 style={{
-                  top: `${Math.max(4, metric.top + 3)}px`,
-                  left: `${metric.right + 10}px`,
+                  top: `${Math.max(4, metric.top + 2)}px`,
+                  left: `${metric.right + 6}px`,
                 }}
                 onMouseEnter={() => setHoveredThreadId(firstThread.id)}
                 onMouseLeave={() => setHoveredThreadId(null)}
+                onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   setComposerBlockId(null);
@@ -1398,6 +1550,14 @@ export function MarkdownCommentsToolbarButton({
     [nodeId, queryClient],
   );
 
+  const handleDeleteHistoryThread = useCallback(
+    async (threadId: string) => {
+      await deleteCommentThread(nodeId, threadId);
+      await queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.comments(nodeId) });
+    },
+    [nodeId, queryClient],
+  );
+
   const handleJump = useCallback(
     (thread: CommentThreadDto) => {
       onSelectThread(thread.id);
@@ -1507,15 +1667,27 @@ export function MarkdownCommentsToolbarButton({
                     </div>
                   </button>
                   {!readOnly ? (
-                    <button
-                      type="button"
-                      className="merak-comment-action-btn"
-                      aria-label={thread.status === "resolved" ? "Reopen" : "Resolve"}
-                      title={thread.status === "resolved" ? "Reopen" : "Resolve"}
-                      onClick={() => void handleToggleStatus(thread)}
-                    >
-                      {thread.status === "resolved" ? <RotateCcw size={13} /> : <Check size={13} />}
-                    </button>
+                    <div className="merak-comments-history-actions">
+                      <button
+                        type="button"
+                        className="merak-comment-action-btn"
+                        aria-label={thread.status === "resolved" ? "Reopen" : "Resolve"}
+                        title={thread.status === "resolved" ? "Reopen" : "Resolve"}
+                        onClick={() => void handleToggleStatus(thread)}
+                      >
+                        {thread.status === "resolved" ? <RotateCcw size={13} /> : <Check size={13} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="merak-comment-action-btn"
+                        data-danger="true"
+                        aria-label="Delete comment thread"
+                        title="Delete"
+                        onClick={() => void handleDeleteHistoryThread(thread.id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               );

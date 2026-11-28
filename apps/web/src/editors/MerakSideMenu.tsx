@@ -23,6 +23,7 @@ import {
   Heading3,
   List,
   ListOrdered,
+  MessageSquarePlus,
   Palette,
   Plus,
   Quote,
@@ -49,6 +50,11 @@ import {
 } from "./blockMetrics.js";
 import { cloneBlocksForDuplicate, resolveBlockMenuShortcut } from "./blockSelection.js";
 import {
+  clampImageWidth,
+  formatImageMarkdown,
+  normalizeImageAlignment,
+} from "./markdownHelpers.js";
+import {
   formatBlockEquationMarkdown,
   replaceInlineEquationsWithPlaceholders,
   restoreInlineMathInMarkdown,
@@ -58,6 +64,8 @@ const NON_CONVERTIBLE_BLOCK_TYPES = new Set([
   "merakChild",
   "merakEmbed",
   "merakBlockEquation",
+  "columnList",
+  "column",
   "divider",
   "image",
   "video",
@@ -166,6 +174,7 @@ type SubmenuKind = "turn-into" | "color";
 
 export interface MerakSideMenuProps {
   onActiveBlockChange?: (blockId: string | null) => void;
+  onCommentBlock?: (blockId: string) => void;
 }
 
 const styles = stylex.create({
@@ -439,7 +448,7 @@ const styles = stylex.create({
   },
 });
 
-export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
+export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSideMenuProps) {
   const editor = useBlockNoteEditor();
   const sideMenu = useExtension(SideMenuExtension);
   const sideMenuState = useExtensionState(SideMenuExtension, {
@@ -632,6 +641,15 @@ export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
         const currentProps = current.props as Record<string, unknown> | undefined;
         const latex = typeof currentProps?.latex === "string" ? currentProps.latex : "";
         md = formatBlockEquationMarkdown(latex);
+      } else if ((current.type as string) === "image") {
+        const currentProps = current.props as Record<string, unknown> | undefined;
+        const url = typeof currentProps?.url === "string" ? currentProps.url : "";
+        md = formatImageMarkdown({
+          url,
+          caption: typeof currentProps?.caption === "string" ? currentProps.caption : "",
+          previewWidth: clampImageWidth(currentProps?.previewWidth),
+          textAlignment: normalizeImageAlignment(currentProps?.textAlignment),
+        });
       } else {
         const { blocks: prepared, equations } = replaceInlineEquationsWithPlaceholders([current]);
         md = restoreInlineMathInMarkdown(
@@ -655,6 +673,15 @@ export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
     editor.insertBlocks(clones as Parameters<typeof editor.insertBlocks>[0], current.id, "after");
     closeMenu();
   }, [closeMenu, editor, targetBlockId]);
+
+  const handleComment = useCallback(() => {
+    if (!targetBlockId || !onCommentBlock) return;
+    const targetId = targetBlockId;
+    closeMenu();
+    window.setTimeout(() => {
+      onCommentBlock(targetId);
+    }, 0);
+  }, [closeMenu, onCommentBlock, targetBlockId]);
 
   const handleMoveUp = useCallback(() => {
     if (!targetBlockId) return;
@@ -823,6 +850,18 @@ export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
     }
 
     items.push(
+      ...(onCommentBlock
+        ? [
+            {
+              id: "comment",
+              label: "Comment",
+              keywords: "comment annotate note 评论",
+              shortcut: "⌘⇧M",
+              icon: MessageSquarePlus,
+              run: handleComment,
+            },
+          ]
+        : []),
       {
         id: "copy-markdown",
         label: "Copy Markdown",
@@ -869,6 +908,7 @@ export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
     return items;
   }, [
     canConvert,
+    handleComment,
     handleCopyMarkdown,
     handleDelete,
     handleDuplicate,
@@ -877,6 +917,7 @@ export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
     handleSetBgColor,
     handleSetTextColor,
     handleTurnInto,
+    onCommentBlock,
   ]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -1048,6 +1089,27 @@ export function MerakSideMenu({ onActiveBlockChange }: MerakSideMenuProps) {
 
                     <div {...stylex.props(styles.divider)} />
                   </>
+                ) : null}
+
+                {onCommentBlock ? (
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={handleCloseSubmenuOnOtherHover}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleComment();
+                    }}
+                    {...stylex.props(styles.actionRow)}
+                  >
+                    <span {...stylex.props(styles.actionLeft)}>
+                      <span {...stylex.props(styles.actionIcon)}>
+                        <MessageSquarePlus size={14} />
+                      </span>
+                      <span {...stylex.props(styles.actionText)}>Comment</span>
+                    </span>
+                    <span {...stylex.props(styles.shortcutText)}>⌘⇧M</span>
+                  </button>
                 ) : null}
 
                 <button

@@ -79,7 +79,14 @@ export function mountMcpRoutes(app: Hono, services: AppServices): void {
       );
     }
 
-    const server = createMerakMcpServer(services, authCtx);
+    let baseUrl: string | undefined;
+    try {
+      baseUrl = new URL(c.req.url).origin;
+    } catch {
+      baseUrl = undefined;
+    }
+
+    const server = createMerakMcpServer(services, authCtx, { baseUrl });
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -97,6 +104,7 @@ export function mountMcpRoutes(app: Hono, services: AppServices): void {
 }
 
 export {
+  AUTHORING_GUIDE_RESOURCE_URI,
   UI_SDK_CSS_RESOURCE_URI,
   UI_SDK_MANIFEST_RESOURCE_URI,
   registerMcpResources,
@@ -113,6 +121,8 @@ export {
   filterSpacesByScope,
   getEffectivePermission,
   isSpaceAllowed,
+  isToolGroupAllowed,
+  isWriteAllowed,
 } from "./scopes.js";
 export { MERAK_MCP_SERVER_INFO, createMerakMcpServer } from "./server.js";
 export { registerMcpTools } from "./tools.js";

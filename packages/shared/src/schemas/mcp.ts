@@ -3,9 +3,20 @@ import { z } from "zod";
 export const mcpPermissionSchema = z.enum(["read", "write"]);
 export type McpPermission = z.infer<typeof mcpPermissionSchema>;
 
+export const mcpToolGroupSchema = z.enum([
+  "workspace",
+  "docs",
+  "html",
+  "diagrams",
+  "media",
+  "comments",
+]);
+export type McpToolGroup = z.infer<typeof mcpToolGroupSchema>;
+
 export const mcpTokenScopeSchema = z.object({
   spaceIds: z.union([z.literal("*"), z.array(z.string().min(1)).min(1)]),
   permission: mcpPermissionSchema,
+  toolGroups: z.array(mcpToolGroupSchema).min(1).optional(),
 });
 export type McpTokenScope = z.infer<typeof mcpTokenScopeSchema>;
 

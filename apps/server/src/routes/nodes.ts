@@ -82,6 +82,19 @@ export function mountNodeRoutes(
     return c.json(restored);
   });
 
+  app.get(`${API_ROUTES.nodes}/:nodeId/revisions`, async (c) => {
+    const ctx = getAuthContext(c);
+    const nodeId = c.req.param("nodeId");
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit ? Number(rawLimit) : undefined;
+    const revisions = await services.nodes.listRevisions(
+      ctx,
+      nodeId,
+      Number.isFinite(limit) ? limit : undefined,
+    );
+    return c.json(revisions);
+  });
+
   app.get(`${API_ROUTES.nodes}/:nodeId/comments`, async (c) => {
     const ctx = getAuthContext(c);
     const nodeId = c.req.param("nodeId");

@@ -130,6 +130,7 @@ export async function resolveAuthFromHeaders(
     orgId: membership.organizationId,
     role: membership.role,
     authType: "session",
+    actorType: "human",
   };
 }
 

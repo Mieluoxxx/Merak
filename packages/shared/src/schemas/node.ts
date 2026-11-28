@@ -75,5 +75,27 @@ export const searchResultDtoSchema = z.object({
   title: z.string(),
   snippet: z.string(),
   rank: z.number(),
+  version: z.number().int().positive().optional(),
+  updatedAt: z.string().optional(),
+  path: z.string().optional(),
 });
 export type SearchResultDto = z.infer<typeof searchResultDtoSchema>;
+
+export const nodeRevisionDtoSchema = z.object({
+  id: z.string(),
+  nodeId: z.string(),
+  version: z.number().int().positive(),
+  title: z.string(),
+  actorType: z.enum(["human", "agent"]),
+  actorId: z.string(),
+  tokenId: z.string().nullable(),
+  tokenName: z.string().nullable(),
+  summary: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type NodeRevisionDto = z.infer<typeof nodeRevisionDtoSchema>;
+
+export const nodeRevisionDetailDtoSchema = nodeRevisionDtoSchema.extend({
+  content: z.string(),
+});
+export type NodeRevisionDetailDto = z.infer<typeof nodeRevisionDetailDtoSchema>;

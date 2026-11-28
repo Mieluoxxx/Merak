@@ -51,7 +51,6 @@ import {
   FileCode2,
   FileText,
   Folder,
-  Image as ImageIcon,
   Link2,
   Maximize2,
   Minimize2,
@@ -86,10 +85,12 @@ import {
   type CanvasLinkFlowData,
   type CanvasTextFlowData,
   canvasDocumentToFlow,
+  computeCanvasImageSize,
   flowToCanvasDocument,
   type MerakFlowEdge,
   type MerakFlowNode,
   parseCanvasContent,
+  resolveCanvasImageUrl,
   shouldActivateCanvasLod,
 } from "./canvasHelpers.js";
 import {
@@ -354,21 +355,27 @@ const styles = stylex.create({
     color: colors.textMuted,
     whiteSpace: "pre-wrap",
   },
-  mediaThumb: {
+  imageNode: {
+    position: "relative",
     width: "100%",
-    height: "92px",
-    objectFit: "cover",
+    height: "100%",
+    backgroundColor: "transparent",
+    borderWidth: 0,
     borderRadius: radius.sm,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.borderSubtle,
+    overflow: "hidden",
   },
-  mediaFull: {
+  imageNodeSelectedReadOnly: {
+    outlineWidth: "1.5px",
+    outlineStyle: "solid",
+    outlineColor: colors.accent,
+  },
+  pureImage: {
+    display: "block",
     width: "100%",
-    maxHeight: "220px",
+    height: "100%",
     objectFit: "contain",
-    borderRadius: radius.sm,
-    backgroundColor: colors.bgSubtle,
+    userSelect: "none",
+    pointerEvents: "none",
   },
   dialogBackdrop: {
     position: "fixed",
@@ -721,47 +728,50 @@ function CanvasFileNodeComponent({ id, data, selected }: NodeProps<MerakFlowNode
     };
   }, [isLodActive, fileData.nodeId, resolveNode]);
 
-  const mediaUrl = fileData.mediaId
-    ? `/api/media/${fileData.mediaId}`
-    : fileData.file.startsWith("/api/media/")
-      ? fileData.file
-      : null;
+  const pureImageUrl = resolveCanvasImageUrl(fileData);
+  const showToolbar = Boolean(selected && selectedNodeCount === 1 && !readOnly);
+
+  if (pureImageUrl) {
+    return (
+      <div
+        data-merak-canvas-image="true"
+        {...stylex.props(styles.imageNode, selected && readOnly && styles.imageNodeSelectedReadOnly)}
+      >
+        <CanvasNodeActionPill
+          isVisible={showToolbar}
+          showColorPicker={false}
+          isGroup={false}
+          onDuplicate={() => onDuplicateNode(id)}
+          onDelete={() => onDeleteNode(id)}
+        />
+        <NodeResizer
+          isVisible={Boolean(selected && !readOnly)}
+          keepAspectRatio
+          minWidth={64}
+          minHeight={64}
+        />
+        <FourSideHandles />
+        <img src={pureImageUrl} alt="" draggable={false} {...stylex.props(styles.pureImage)} />
+      </div>
+    );
+  }
 
   const kindLabel = fileData.nodeId
     ? resolved
       ? NODE_TYPE_META[resolved.type].shortLabel
       : "Node"
-    : mediaUrl
-      ? "Media"
-      : "File";
+    : "File";
 
   const renderIcon = () => {
     if (resolved?.type === "folder") return <Folder size={14} />;
     if (resolved?.type === "excalidraw") return <PenTool size={14} />;
     if (resolved?.type === "html") return <Blocks size={14} />;
     if (resolved?.type === "canvas") return <Network size={14} />;
-    if (mediaUrl) return <ImageIcon size={14} />;
     if (fileData.nodeId) return <FileText size={14} />;
     return <FileCode2 size={14} />;
   };
 
   const renderRichPreview = () => {
-    if (mediaUrl) {
-      return (
-        <Stack gap="xs">
-          <img src={mediaUrl} alt={fileData.file} {...stylex.props(styles.mediaFull)} />
-          <a
-            href={mediaUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            {...stylex.props(styles.linkAnchor)}
-          >
-            Open full media
-          </a>
-        </Stack>
-      );
-    }
-
     if (fileData.nodeId) {
       if (loading) {
         return <p {...stylex.props(styles.fileSubtle)}>Loading node preview…</p>;
@@ -821,7 +831,6 @@ function CanvasFileNodeComponent({ id, data, selected }: NodeProps<MerakFlowNode
   };
 
   const colorTheme = resolveCanvasNodeColor(fileData.color);
-  const showToolbar = Boolean(selected && selectedNodeCount === 1 && !readOnly);
 
   return (
     <div
@@ -879,16 +888,11 @@ function CanvasFileNodeComponent({ id, data, selected }: NodeProps<MerakFlowNode
         {isLodActive ? (
           renderRichPreview()
         ) : (
-          <>
-            {mediaUrl ? (
-              <img src={mediaUrl} alt={fileData.file} {...stylex.props(styles.mediaThumb)} />
-            ) : null}
-            <p {...stylex.props(styles.fileSubtle)}>
-              {zoom < CANVAS_LOD_ZOOM_THRESHOLD
-                ? `Zoom in (≥ ${Math.round(CANVAS_LOD_ZOOM_THRESHOLD * 100)}%) for live preview`
-                : "Click or double-click to activate preview"}
-            </p>
-          </>
+          <p {...stylex.props(styles.fileSubtle)}>
+            {zoom < CANVAS_LOD_ZOOM_THRESHOLD
+              ? `Zoom in (≥ ${Math.round(CANVAS_LOD_ZOOM_THRESHOLD * 100)}%) for live preview`
+              : "Click or double-click to activate preview"}
+          </p>
         )}
       </div>
     </div>
@@ -904,6 +908,39 @@ const CANVAS_NODE_TYPES: NodeTypes = {
 
 function makeNodeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+async function measureImageFile(file: File): Promise<{ width: number; height: number } | null> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const dims = { width: bitmap.width, height: bitmap.height };
+      bitmap.close();
+      if (dims.width > 0 && dims.height > 0) {
+        return dims;
+      }
+    } catch {
+      // Fallback to HTMLImageElement for formats createImageBitmap cannot decode (e.g. some SVGs).
+    }
+  }
+
+  return await new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const dims =
+        img.naturalWidth > 0 && img.naturalHeight > 0
+          ? { width: img.naturalWidth, height: img.naturalHeight }
+          : null;
+      URL.revokeObjectURL(objectUrl);
+      resolve(dims);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(null);
+    };
+    img.src = objectUrl;
+  });
 }
 
 function CanvasEditorInner({
@@ -1259,19 +1296,25 @@ function CanvasEditorInner({
   };
 
   const uploadAndAppendImage = useCallback(
-    async (file: File, pos?: { x: number; y: number }) => {
+    async (file: File, centerPos?: { x: number; y: number }) => {
       if (readOnly) return;
       setUploading(true);
       try {
-        const media = await onUploadMedia(file);
+        const [media, dims] = await Promise.all([onUploadMedia(file), measureImageFile(file)]);
         const mediaUrl = formatMediaUrl(media);
+        const { width, height } = dims
+          ? computeCanvasImageSize(dims.width, dims.height)
+          : { width: 320, height: 240 };
+        const position = centerPos
+          ? { x: Math.round(centerPos.x - width / 2), y: Math.round(centerPos.y - height / 2) }
+          : nextSpawnPosition(width, height);
         appendNode({
           id: makeNodeId("media"),
           type: "canvasFile",
-          position: pos ?? nextSpawnPosition(300, 220),
-          width: 300,
-          height: 220,
-          style: { width: 300, height: 220 },
+          position,
+          width,
+          height,
+          style: { width, height },
           data: {
             canvasType: "file",
             file: mediaUrl,
@@ -1491,18 +1534,20 @@ function CanvasEditorInner({
   const handlePaste = useCallback(
     (event: ReactClipboardEvent<HTMLElement>) => {
       if (readOnly || isTextInputElement(event.target)) return;
-      const items = event.clipboardData?.items;
-      if (items) {
-        for (const item of items) {
+      const files = Array.from(event.clipboardData?.files ?? []);
+      let imageFile = files.find((f) => f.type.startsWith("image/")) ?? null;
+      if (!imageFile && event.clipboardData?.items) {
+        for (const item of event.clipboardData.items) {
           if (item.type.startsWith("image/")) {
-            const file = item.getAsFile();
-            if (file) {
-              event.preventDefault();
-              void uploadAndAppendImage(file);
-              return;
-            }
+            imageFile = item.getAsFile();
+            if (imageFile) break;
           }
         }
+      }
+      if (imageFile) {
+        event.preventDefault();
+        void uploadAndAppendImage(imageFile);
+        return;
       }
 
       const text = event.clipboardData?.getData("text/plain")?.trim();
@@ -1530,10 +1575,7 @@ function CanvasEditorInner({
       if (!imageFile) return;
       event.preventDefault();
       const flowPos = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-      void uploadAndAppendImage(imageFile, {
-        x: Math.round(flowPos.x - 150),
-        y: Math.round(flowPos.y - 110),
-      });
+      void uploadAndAppendImage(imageFile, flowPos);
     },
     [readOnly, screenToFlowPosition, uploadAndAppendImage],
   );

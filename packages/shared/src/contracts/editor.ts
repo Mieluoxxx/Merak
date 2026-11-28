@@ -7,6 +7,9 @@ export interface AssetEditorProps {
   theme: "light" | "dark";
   onChange: (nextContent: string) => void;
   onSave?: (nextContent: string) => Promise<void>;
+  onTitleChange?: (nextTitle: string) => void;
+  onTitleCommit?: () => void | Promise<void>;
+  headerActionsContainer?: HTMLElement | null;
   onUploadMedia: (file: File) => Promise<MediaDto>;
   onCreateChild: (input: {
     type: NodeType;

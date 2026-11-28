@@ -148,6 +148,7 @@ export function App() {
   );
   const [isDirty, setIsDirty] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
+  const [editorHeaderSlot, setEditorHeaderSlot] = useState<HTMLDivElement | null>(null);
 
   const contentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -609,19 +610,25 @@ export function App() {
 
   const headerActions =
     activeView === "workspace" && activeNode ? (
-      saveStatus === "error" ? (
-        <span data-merak-autosave="error" {...stylex.props(styles.saveStatusError)}>
-          Save failed
-        </span>
-      ) : saveStatus === "saving" || isDirty ? (
-        <span data-merak-autosave="saving" {...stylex.props(styles.saveStatusText)}>
-          Saving…
-        </span>
-      ) : saveStatus === "saved" ? (
-        <span data-merak-autosave="saved" {...stylex.props(styles.saveStatusText)}>
-          Saved
-        </span>
-      ) : null
+      <>
+        {saveStatus === "error" ? (
+          <span data-merak-autosave="error" {...stylex.props(styles.saveStatusError)}>
+            Save failed
+          </span>
+        ) : saveStatus === "saving" || isDirty ? (
+          <span data-merak-autosave="saving" {...stylex.props(styles.saveStatusText)}>
+            Saving…
+          </span>
+        ) : saveStatus === "saved" ? (
+          <span data-merak-autosave="saved" {...stylex.props(styles.saveStatusText)}>
+            Saved
+          </span>
+        ) : null}
+        <div
+          ref={setEditorHeaderSlot}
+          style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+        />
+      </>
     ) : undefined;
 
   return (
@@ -664,10 +671,17 @@ export function App() {
         <div {...stylex.props(styles.editorContainer)}>
           <AssetEditorRouter
             key={activeNode.id}
-            node={{ ...activeNode, content: effectiveDraftContent }}
+            node={{
+              ...activeNode,
+              title: effectiveDraftTitle,
+              content: effectiveDraftContent,
+            }}
             theme={resolvedTheme}
             onChange={handleContentChange}
             onSave={handleImmediateSave}
+            onTitleChange={handleTitleChange}
+            onTitleCommit={handleTitleCommit}
+            headerActionsContainer={editorHeaderSlot}
             onUploadMedia={(file) =>
               uploadMediaFile(file, { spaceId: activeNode.spaceId })
             }

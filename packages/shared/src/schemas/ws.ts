@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const actorTypeSchema = z.enum(["human", "agent"]).optional();
+
 export const wsServerEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("node.created"),
@@ -8,6 +10,8 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     nodeId: z.string(),
     parentId: z.string().nullable(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("node.updated"),
@@ -16,6 +20,8 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     nodeId: z.string(),
     version: z.number().int().positive(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("node.deleted"),
@@ -23,18 +29,24 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     spaceId: z.string(),
     nodeId: z.string(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("tree.changed"),
     orgId: z.string(),
     spaceId: z.string(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("space.changed"),
     orgId: z.string(),
     spaceId: z.string(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("media.created"),
@@ -42,6 +54,8 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     spaceId: z.string().nullable(),
     mediaId: z.string(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("media.deleted"),
@@ -49,6 +63,8 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     spaceId: z.string().nullable(),
     mediaId: z.string(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
   z.object({
     type: z.literal("comment.changed"),
@@ -56,6 +72,8 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     spaceId: z.string(),
     nodeId: z.string(),
     actorId: z.string(),
+    actorType: actorTypeSchema,
+    actorLabel: z.string().optional(),
   }),
 ]);
 export type WsServerEvent = z.infer<typeof wsServerEventSchema>;

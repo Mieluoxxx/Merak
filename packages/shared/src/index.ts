@@ -1,5 +1,7 @@
 export * from "./contracts/api.js";
 export * from "./contracts/editor.js";
+export * from "./layout/graph-layout.js";
+export * from "./markdown/merak-markdown.js";
 export * from "./schemas/canvas.js";
 export * from "./schemas/comment.js";
 export * from "./schemas/excalidraw.js";

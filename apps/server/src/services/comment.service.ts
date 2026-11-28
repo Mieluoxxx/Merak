@@ -141,6 +141,8 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
       spaceId,
       nodeId,
       actorId: ctx.userId,
+      actorType: ctx.actorType,
+      actorLabel: ctx.tokenName,
     });
   }
 
@@ -346,6 +348,63 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
         .where(and(eq(schema.commentThreads.id, threadId), eq(schema.commentThreads.nodeId, nodeId)));
 
       publishCommentChanged(ctx, space.id, nodeId);
+    },
+
+    async reanchorOpenThreads(nodeId: string, markdown: string): Promise<void> {
+      const openThreads = await db
+        .select({
+          id: schema.commentThreads.id,
+          blockIndex: schema.commentThreads.blockIndex,
+          quote: schema.commentThreads.quote,
+        })
+        .from(schema.commentThreads)
+        .where(
+          and(
+            eq(schema.commentThreads.nodeId, nodeId),
+            eq(schema.commentThreads.status, "open"),
+          ),
+        );
+
+      const candidates = openThreads.filter((t) => t.quote.trim().length > 0);
+      if (candidates.length === 0) return;
+
+      const blocks = markdown
+        .replace(/\r\n/g, "\n")
+        .split(/\n{2,}/)
+        .map((b) => b.trim())
+        .filter((b) => b.length > 0);
+
+      for (const thread of candidates) {
+        const needle = thread.quote.trim();
+        const foundIndex = blocks.findIndex((block) => block.includes(needle));
+        if (foundIndex !== -1 && foundIndex !== thread.blockIndex) {
+          await db
+            .update(schema.commentThreads)
+            .set({ blockIndex: foundIndex })
+            .where(eq(schema.commentThreads.id, thread.id));
+        }
+      }
+    },
+
+    async getOpenCountsBySpace(ctx: AuthContext, spaceId: string): Promise<Map<string, number>> {
+      requireSpaceAccess(ctx, spaceId);
+      const rows = await db
+        .select({ nodeId: schema.commentThreads.nodeId })
+        .from(schema.commentThreads)
+        .innerJoin(schema.nodes, eq(schema.commentThreads.nodeId, schema.nodes.id))
+        .where(
+          and(
+            eq(schema.nodes.spaceId, spaceId),
+            isNull(schema.nodes.deletedAt),
+            eq(schema.commentThreads.status, "open"),
+          ),
+        );
+
+      const counts = new Map<string, number>();
+      for (const row of rows) {
+        counts.set(row.nodeId, (counts.get(row.nodeId) ?? 0) + 1);
+      }
+      return counts;
     },
   };
 }

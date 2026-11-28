@@ -1,10 +1,14 @@
 import {
+  applyTextEdits as applySharedTextEdits,
   type CreateNodeInput,
   type MoveNodeInput,
   type NodeDetailDto,
+  type NodeRevisionDetailDto,
+  type NodeRevisionDto,
   type NodeTreeItemDto,
   type PatchDocInput,
   rankAfter,
+  TextEditError,
   type UpdateNodeInput,
 } from "@merak/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
@@ -24,6 +28,7 @@ import {
   UnprocessableEntityError,
 } from "./errors.js";
 import type {
+  ApplyTextEditsInput,
   AuthContext,
   MediaService,
   NodeService,
@@ -32,7 +37,30 @@ import type {
 } from "./types.js";
 
 type NodeRow = typeof schema.nodes.$inferSelect;
+type NodeRevisionRow = typeof schema.nodeRevisions.$inferSelect;
 type SpaceRow = typeof schema.spaces.$inferSelect;
+
+function toNodeRevisionDto(row: NodeRevisionRow): NodeRevisionDto {
+  return {
+    id: row.id,
+    nodeId: row.nodeId,
+    version: row.version,
+    title: row.title,
+    actorType: row.actorType,
+    actorId: row.actorId,
+    tokenId: row.tokenId,
+    tokenName: row.tokenName,
+    summary: row.summary,
+    createdAt: row.createdAt,
+  };
+}
+
+function toNodeRevisionDetailDto(row: NodeRevisionRow): NodeRevisionDetailDto {
+  return {
+    ...toNodeRevisionDto(row),
+    content: row.content,
+  };
+}
 
 function compareLexo(a: { sortOrder: string; id: string }, b: { sortOrder: string; id: string }): number {
   if (a.sortOrder < b.sortOrder) return -1;
@@ -79,10 +107,41 @@ export interface NodeServiceDeps {
   search: SearchService;
   media: MediaService;
   realtime: RealtimeBroadcaster;
+  onDocUpdated?: (nodeId: string, content: string) => Promise<void>;
 }
 
 export function createNodeService(deps: NodeServiceDeps): NodeService {
-  const { db, search, media, realtime } = deps;
+  const { db, search, media, realtime, onDocUpdated } = deps;
+
+  async function recordRevision(
+    row: NodeRow,
+    actor: {
+      actorType: "human" | "agent";
+      userId: string;
+      tokenId?: string | null;
+      tokenName?: string | null;
+    },
+    summary?: string | null,
+  ): Promise<void> {
+    await db
+      .insert(schema.nodeRevisions)
+      .values({
+        id: `rev_${nanoid(16)}`,
+        nodeId: row.id,
+        version: row.version,
+        title: row.title,
+        content: row.content,
+        actorType: actor.actorType,
+        actorId: actor.userId,
+        tokenId: actor.tokenId ?? null,
+        tokenName: actor.tokenName ?? null,
+        summary: summary ?? null,
+        createdAt: row.updatedAt,
+      })
+      .onConflictDoNothing({
+        target: [schema.nodeRevisions.nodeId, schema.nodeRevisions.version],
+      });
+  }
 
   async function assertSpaceInOrg(
     ctx: AuthContext,
@@ -281,6 +340,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       };
 
       await db.insert(schema.nodes).values(row);
+      await recordRevision(row, ctx, "created");
 
       search.indexNode({
         id: row.id,
@@ -300,6 +360,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         nodeId: row.id,
         parentId: row.parentId,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       return toNodeDetailDto(row, false);
@@ -326,9 +388,18 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           {
             expectedVersion: input.expectedVersion,
             currentVersion: node.version,
+            updatedBy: node.updatedBy,
+            updatedAt: node.updatedAt,
           },
         );
       }
+
+      // Ensure pre-revision legacy nodes preserve their baseline before mutating.
+      await recordRevision(
+        node,
+        { actorType: "human", userId: node.updatedBy },
+        "pre-update snapshot",
+      );
 
       const nextTitle = input.title ?? node.title;
       const nextIcon = input.icon !== undefined ? input.icon : node.icon;
@@ -360,6 +431,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         throw new ConflictError("Concurrent update conflict");
       }
 
+      await recordRevision(updated, ctx, "update");
+
       search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
@@ -371,6 +444,9 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       if (input.content !== undefined) {
         await media.syncRefsForNode(updated.id, updated.content);
+        if (updated.type === "doc" && onDocUpdated) {
+          await onDocUpdated(updated.id, updated.content);
+        }
       }
 
       realtime.publish({
@@ -380,6 +456,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         nodeId: updated.id,
         version: updated.version,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       const childrenExist = await hasActiveChildren(updated.id);
@@ -407,6 +485,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           {
             expectedVersion: input.expectedVersion,
             currentVersion: node.version,
+            updatedBy: node.updatedBy,
+            updatedAt: node.updatedAt,
           },
         );
       }
@@ -420,6 +500,12 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           `Target text matched ${occurrences} times; set replaceAll: true or provide more context`,
         );
       }
+
+      await recordRevision(
+        node,
+        { actorType: "human", userId: node.updatedBy },
+        "pre-patch snapshot",
+      );
 
       let nextContent: string;
       if (input.replaceAll) {
@@ -457,6 +543,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         throw new ConflictError("Concurrent update conflict");
       }
 
+      await recordRevision(updated, ctx, "patch");
+
       search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
@@ -467,6 +555,9 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       });
 
       await media.syncRefsForNode(updated.id, updated.content);
+      if (updated.type === "doc" && onDocUpdated) {
+        await onDocUpdated(updated.id, updated.content);
+      }
 
       realtime.publish({
         type: "node.updated",
@@ -475,6 +566,122 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         nodeId: updated.id,
         version: updated.version,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
+      });
+
+      const childrenExist = await hasActiveChildren(updated.id);
+      return toNodeDetailDto(updated, childrenExist);
+    },
+
+    async applyTextEdits(
+      ctx: AuthContext,
+      nodeId: string,
+      input: ApplyTextEditsInput,
+    ): Promise<NodeDetailDto> {
+      requireWritePermission(ctx);
+      const record = await findNodeInOrg(ctx, nodeId);
+      if (!record) {
+        throw new NotFoundError("Node not found");
+      }
+
+      const { node } = record;
+      if (input.allowedTypes && !input.allowedTypes.includes(node.type)) {
+        throw new BadRequestError(
+          `Node "${nodeId}" has type "${node.type}", expected one of: ${input.allowedTypes.join(", ")}.`,
+        );
+      }
+
+      if (
+        input.expectedVersion !== undefined &&
+        node.version !== input.expectedVersion
+      ) {
+        throw new ConflictError(
+          `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
+          {
+            expectedVersion: input.expectedVersion,
+            currentVersion: node.version,
+            updatedBy: node.updatedBy,
+            updatedAt: node.updatedAt,
+          },
+        );
+      }
+
+      let nextContent = node.content;
+      if (input.edits.length > 0) {
+        try {
+          nextContent = applySharedTextEdits(node.content, input.edits).content;
+        } catch (err) {
+          if (err instanceof TextEditError) {
+            throw new UnprocessableEntityError(err.message, {
+              editCode: err.code,
+              ...err.details,
+            });
+          }
+          throw err;
+        }
+      }
+
+      await recordRevision(
+        node,
+        { actorType: "human", userId: node.updatedBy },
+        "pre-edit snapshot",
+      );
+
+      const nextTitle = input.title ?? node.title;
+      const nextIcon = input.icon !== undefined ? input.icon : node.icon;
+      const nextVersion = node.version + 1;
+      const now = new Date().toISOString();
+
+      const updatedRows = await db
+        .update(schema.nodes)
+        .set({
+          title: nextTitle,
+          icon: nextIcon,
+          content: nextContent,
+          version: nextVersion,
+          updatedBy: ctx.userId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.nodes.id, nodeId),
+            eq(schema.nodes.version, node.version),
+            isNull(schema.nodes.deletedAt),
+          ),
+        )
+        .returning();
+
+      const updated = updatedRows[0];
+      if (!updated) {
+        throw new ConflictError("Concurrent update conflict");
+      }
+
+      await recordRevision(updated, ctx, input.summary ?? `batch edit (${input.edits.length} ops)`);
+
+      search.indexNode({
+        id: updated.id,
+        spaceId: updated.spaceId,
+        orgId: ctx.orgId,
+        type: updated.type,
+        title: updated.title,
+        content: updated.content,
+      });
+
+      await media.syncRefsForNode(updated.id, updated.content);
+      if (updated.type === "doc" && onDocUpdated) {
+        await onDocUpdated(updated.id, updated.content);
+      }
+
+      realtime.publish({
+        type: "node.updated",
+        orgId: ctx.orgId,
+        spaceId: updated.spaceId,
+        nodeId: updated.id,
+        version: updated.version,
+        actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       const childrenExist = await hasActiveChildren(updated.id);
@@ -562,6 +769,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         orgId: ctx.orgId,
         spaceId: updated.spaceId,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       const childrenExist = await hasActiveChildren(updated.id);
@@ -633,6 +842,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         spaceId: node.spaceId,
         nodeId,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
     },
 
@@ -757,6 +968,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         nodeId: restoredRoot.id,
         parentId: restoredRoot.parentId,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       const childrenExist = await hasActiveChildren(restoredRoot.id);
@@ -792,6 +1005,136 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       return rows
         .filter((r) => canAccessSpace(ctx, r.node.spaceId) && canViewSpace(ctx, r.space))
         .map((r) => toNodeDetailDto(r.node, false));
+    },
+
+    async listRevisions(
+      ctx: AuthContext,
+      nodeId: string,
+      limit = 20,
+    ): Promise<NodeRevisionDto[]> {
+      const record = await findNodeInOrg(ctx, nodeId);
+      if (!record) {
+        throw new NotFoundError("Node not found");
+      }
+
+      const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100);
+      const rows = await db
+        .select()
+        .from(schema.nodeRevisions)
+        .where(eq(schema.nodeRevisions.nodeId, nodeId))
+        .orderBy(desc(schema.nodeRevisions.version))
+        .limit(safeLimit);
+
+      return rows.map(toNodeRevisionDto);
+    },
+
+    async getRevision(
+      ctx: AuthContext,
+      nodeId: string,
+      revisionIdOrVersion: string | number,
+    ): Promise<NodeRevisionDetailDto | null> {
+      const record = await findNodeInOrg(ctx, nodeId);
+      if (!record) {
+        throw new NotFoundError("Node not found");
+      }
+
+      const whereClause =
+        typeof revisionIdOrVersion === "number"
+          ? and(
+              eq(schema.nodeRevisions.nodeId, nodeId),
+              eq(schema.nodeRevisions.version, revisionIdOrVersion),
+            )
+          : and(
+              eq(schema.nodeRevisions.nodeId, nodeId),
+              eq(schema.nodeRevisions.id, revisionIdOrVersion),
+            );
+
+      const rows = await db
+        .select()
+        .from(schema.nodeRevisions)
+        .where(whereClause)
+        .limit(1);
+
+      return rows[0] ? toNodeRevisionDetailDto(rows[0]) : null;
+    },
+
+    async restoreRevision(
+      ctx: AuthContext,
+      nodeId: string,
+      revisionIdOrVersion: string | number,
+    ): Promise<NodeDetailDto> {
+      requireWritePermission(ctx);
+      const record = await findNodeInOrg(ctx, nodeId);
+      if (!record) {
+        throw new NotFoundError("Node not found");
+      }
+
+      const target = await this.getRevision(ctx, nodeId, revisionIdOrVersion);
+      if (!target) {
+        throw new NotFoundError("Revision not found");
+      }
+
+      const { node } = record;
+      await recordRevision(
+        node,
+        { actorType: "human", userId: node.updatedBy },
+        "pre-restore snapshot",
+      );
+
+      const nextVersion = node.version + 1;
+      const now = new Date().toISOString();
+      const updatedRows = await db
+        .update(schema.nodes)
+        .set({
+          title: target.title,
+          content: target.content,
+          version: nextVersion,
+          updatedBy: ctx.userId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.nodes.id, nodeId),
+            eq(schema.nodes.version, node.version),
+            isNull(schema.nodes.deletedAt),
+          ),
+        )
+        .returning();
+
+      const updated = updatedRows[0];
+      if (!updated) {
+        throw new ConflictError("Concurrent update conflict");
+      }
+
+      await recordRevision(updated, ctx, `restored from v${target.version}`);
+
+      search.indexNode({
+        id: updated.id,
+        spaceId: updated.spaceId,
+        orgId: ctx.orgId,
+        type: updated.type,
+        title: updated.title,
+        content: updated.content,
+      });
+
+      await media.syncRefsForNode(updated.id, updated.content);
+      if (updated.type === "doc" && onDocUpdated) {
+        await onDocUpdated(updated.id, updated.content);
+      }
+
+      realtime.publish({
+        type: "node.updated",
+        orgId: ctx.orgId,
+        spaceId: updated.spaceId,
+        nodeId: updated.id,
+        version: updated.version,
+        actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
+      });
+
+      const childrenExist = await hasActiveChildren(updated.id);
+      return toNodeDetailDto(updated, childrenExist);
     },
   };
 }

@@ -38,8 +38,14 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
   const search = createSearchService(sqliteInstance);
   const media = createMediaService({ db: dbInstance, mediaDir, realtime });
   const spaces = createSpaceService({ db: dbInstance, search, realtime });
-  const nodes = createNodeService({ db: dbInstance, search, media, realtime });
   const comments = createCommentService({ db: dbInstance, realtime });
+  const nodes = createNodeService({
+    db: dbInstance,
+    search,
+    media,
+    realtime,
+    onDocUpdated: (nodeId, content) => comments.reanchorOpenThreads(nodeId, content),
+  });
   const mcpTokens = createMcpTokenService(dbInstance);
 
   return {

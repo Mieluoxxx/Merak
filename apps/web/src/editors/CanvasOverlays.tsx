@@ -17,8 +17,9 @@ import { CANVAS_NODE_COLORS } from "./canvasOps.js";
 export interface CanvasNodeActionPillProps {
   isVisible: boolean;
   currentColor?: string;
+  showColorPicker?: boolean;
   isGroup: boolean;
-  onSelectColor: (color?: string) => void;
+  onSelectColor?: (color?: string) => void;
   onUngroup?: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -67,6 +68,9 @@ const styles = stylex.create({
     borderStyle: "solid",
     borderColor: colors.border,
     boxShadow: shadow.md,
+  },
+  nodePillCompact: {
+    paddingLeft: "6px",
   },
   colorDotBtn: {
     display: "inline-flex",
@@ -257,6 +261,7 @@ const styles = stylex.create({
 export function CanvasNodeActionPill({
   isVisible,
   currentColor,
+  showColorPicker = true,
   isGroup,
   onSelectColor,
   onUngroup,
@@ -264,6 +269,7 @@ export function CanvasNodeActionPill({
   onDelete,
 }: CanvasNodeActionPillProps) {
   const normalizedCurrent = currentColor ?? "default";
+  const hasColors = Boolean(showColorPicker && onSelectColor);
 
   return (
     <NodeToolbar isVisible={isVisible} position={Position.Top} offset={10}>
@@ -271,28 +277,32 @@ export function CanvasNodeActionPill({
         data-merak-canvas-node-toolbar="true"
         className="nodrag nopan"
         onPointerDown={(event) => event.stopPropagation()}
-        {...stylex.props(styles.nodePill)}
+        {...stylex.props(styles.nodePill, !hasColors && styles.nodePillCompact)}
       >
-        {CANVAS_NODE_COLORS.map((color) => {
-          const active = normalizedCurrent === color.id;
-          return (
-            <button
-              key={color.id}
-              type="button"
-              aria-label={`Set color ${color.label}`}
-              title={color.label}
-              onClick={() => onSelectColor(color.id === "default" ? undefined : color.id)}
-              {...stylex.props(styles.colorDotBtn, active && styles.colorDotBtnActive)}
-            >
-              <span
-                style={{ backgroundColor: color.dot }}
-                {...stylex.props(styles.colorDotInner)}
-              />
-            </button>
-          );
-        })}
+        {hasColors ? (
+          <>
+            {CANVAS_NODE_COLORS.map((color) => {
+              const active = normalizedCurrent === color.id;
+              return (
+                <button
+                  key={color.id}
+                  type="button"
+                  aria-label={`Set color ${color.label}`}
+                  title={color.label}
+                  onClick={() => onSelectColor?.(color.id === "default" ? undefined : color.id)}
+                  {...stylex.props(styles.colorDotBtn, active && styles.colorDotBtnActive)}
+                >
+                  <span
+                    style={{ backgroundColor: color.dot }}
+                    {...stylex.props(styles.colorDotInner)}
+                  />
+                </button>
+              );
+            })}
 
-        <span aria-hidden="true" {...stylex.props(styles.pillDivider)} />
+            <span aria-hidden="true" {...stylex.props(styles.pillDivider)} />
+          </>
+        ) : null}
 
         {isGroup && onUngroup ? (
           <button

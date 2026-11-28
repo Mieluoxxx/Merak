@@ -5,14 +5,18 @@ import { registerMcpTools } from "./tools.js";
 
 export const MERAK_MCP_SERVER_INFO = {
   name: "merak-mcp",
-  version: "0.1.0",
+  version: "0.2.0",
 } as const;
 
 /**
  * Instantiates a fresh McpServer bound to the authenticated caller's AuthContext
- * and registers all Merak tools and UI SDK discovery resources.
+ * and registers scoped Merak MCP v2 tools and resources.
  */
-export function createMerakMcpServer(services: AppServices, ctx: AuthContext): McpServer {
+export function createMerakMcpServer(
+  services: AppServices,
+  ctx: AuthContext,
+  opts?: { baseUrl?: string },
+): McpServer {
   const server = new McpServer(MERAK_MCP_SERVER_INFO, {
     capabilities: {
       tools: {},
@@ -21,7 +25,7 @@ export function createMerakMcpServer(services: AppServices, ctx: AuthContext): M
   });
 
   registerMcpResources(server);
-  registerMcpTools(server, services, ctx);
+  registerMcpTools(server, services, ctx, opts);
 
   return server;
 }

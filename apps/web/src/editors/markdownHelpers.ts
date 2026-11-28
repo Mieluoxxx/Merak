@@ -23,13 +23,35 @@ export interface MerakEquationDirective {
   latex: string;
 }
 
+export type MerakImageAlignment = "left" | "center" | "right";
+
+export interface MerakImageDirective {
+  kind: "image";
+  url: string;
+  caption: string;
+  previewWidth?: number;
+  textAlignment?: MerakImageAlignment;
+}
+
+export interface MerakColumnItem {
+  width: number;
+  markdown: string;
+}
+
+export interface MerakColumnsDirective {
+  kind: "columns";
+  columns: MerakColumnItem[];
+}
+
 export type MerakDirective = MerakChildDirective | MerakEmbedDirective;
 
 export type MarkdownSegment =
   | { kind: "markdown"; markdown: string }
   | MerakChildDirective
   | MerakEmbedDirective
-  | MerakEquationDirective;
+  | MerakEquationDirective
+  | MerakImageDirective
+  | MerakColumnsDirective;
 
 function escapeAttrValue(value: string): string {
   return value
@@ -47,6 +69,66 @@ export function clampEmbedHeight(value: unknown): number {
   const numeric = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numeric)) return DEFAULT_EMBED_HEIGHT;
   return Math.max(MIN_EMBED_HEIGHT, Math.min(MAX_EMBED_HEIGHT, Math.round(numeric)));
+}
+
+export function clampImageWidth(value: unknown): number | undefined {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return undefined;
+  return Math.max(48, Math.min(2400, Math.round(numeric)));
+}
+
+export function normalizeImageAlignment(value: unknown): MerakImageAlignment {
+  if (value === "center" || value === "right" || value === "left") {
+    return value;
+  }
+  return "left";
+}
+
+export function formatImageMarkdown(input: {
+  url: string;
+  caption?: string;
+  previewWidth?: number;
+  textAlignment?: string;
+}): string {
+  const caption = (input.caption ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\]/g, "\\]")
+    .replace(/\r?\n/g, " ");
+  const attrs: string[] = [];
+  const width = clampImageWidth(input.previewWidth);
+  if (width !== undefined) {
+    attrs.push(`width=${width}`);
+  }
+  const alignment = normalizeImageAlignment(input.textAlignment);
+  if (alignment !== "left") {
+    attrs.push(`align=${alignment}`);
+  }
+  const suffix = attrs.length > 0 ? `{${attrs.join(" ")}}` : "";
+  return `![${caption}](${input.url})${suffix}`;
+}
+
+export function clampColumnWidth(value: unknown): number {
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 1;
+  const clamped = Math.max(0.1, Math.min(10, numeric));
+  return Math.round(clamped * 1000) / 1000;
+}
+
+export function formatColumnsDirective(
+  columns: readonly { width?: number; markdown: string }[],
+): string {
+  const lines: string[] = [":::columns"];
+  for (const col of columns) {
+    const width = clampColumnWidth(col.width);
+    const header = Math.abs(width - 1) <= 0.001 ? "::col" : `::col{width="${width}"}`;
+    lines.push(header);
+    const body = col.markdown.trim();
+    if (body.length > 0) {
+      lines.push(body);
+    }
+  }
+  lines.push(":::");
+  return lines.join("\n");
 }
 
 export function formatChildDirective(input: {
@@ -83,6 +165,29 @@ function parseDirectiveAttributes(rawAttrs: string): Record<string, string> {
 }
 
 const DIRECTIVE_LINE_REGEX = /^::(child|embed)\{([^}]*)\}$/;
+const IMAGE_LINE_REGEX = /^!\[((?:\\.|[^\]\\])*)\]\(([^)\s]+)\)(?:\{([^}]*)\})?$/;
+const COLUMN_HEADER_REGEX = /^::col(?:\{([^}]*)\})?$/;
+
+export function parseImageMarkdownLine(line: string): MerakImageDirective | null {
+  const trimmed = line.trim();
+  const match = IMAGE_LINE_REGEX.exec(trimmed);
+  if (!match) return null;
+  const rawCaption = match[1] ?? "";
+  const url = (match[2] ?? "").trim();
+  if (!url) return null;
+  const caption = rawCaption.replace(/\\([\]\\])/g, "$1");
+  const rawAttrs = match[3] ?? "";
+  const attrs = rawAttrs ? parseDirectiveAttributes(rawAttrs) : {};
+  const previewWidth = attrs.width ? clampImageWidth(attrs.width) : undefined;
+  const textAlignment = attrs.align ? normalizeImageAlignment(attrs.align) : undefined;
+  return {
+    kind: "image",
+    url,
+    caption,
+    ...(previewWidth !== undefined ? { previewWidth } : {}),
+    ...(textAlignment !== undefined ? { textAlignment } : {}),
+  };
+}
 
 export function parseMerakDirective(line: string): MerakDirective | null {
   const trimmed = line.trim();
@@ -131,6 +236,10 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
   let buffer: string[] = [];
   let activeFence: { marker: "`" | "~"; length: number } | null = null;
   let mathBuffer: string[] | null = null;
+  let columnsCollect: {
+    columns: { width: number; lines: string[] }[];
+    fence: { marker: "`" | "~"; length: number } | null;
+  } | null = null;
 
   const flushBuffer = () => {
     const text = buffer.join("\n").trim();
@@ -141,6 +250,57 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
   };
 
   for (const line of lines) {
+    if (columnsCollect !== null) {
+      const colFenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (colFenceMatch && colFenceMatch[1]) {
+        const seq = colFenceMatch[1];
+        const marker = seq[0] as "`" | "~";
+        if (!columnsCollect.fence) {
+          columnsCollect.fence = { marker, length: seq.length };
+        } else if (
+          columnsCollect.fence.marker === marker &&
+          seq.length >= columnsCollect.fence.length
+        ) {
+          columnsCollect.fence = null;
+        }
+        const activeCol = columnsCollect.columns[columnsCollect.columns.length - 1];
+        if (activeCol) activeCol.lines.push(line);
+        continue;
+      }
+
+      if (!columnsCollect.fence) {
+        const trimmed = line.trim();
+        if (trimmed === ":::") {
+          const parsedCols: MerakColumnItem[] = columnsCollect.columns.map((col) => ({
+            width: col.width,
+            markdown: col.lines.join("\n").trim(),
+          }));
+          if (parsedCols.length > 0) {
+            segments.push({ kind: "columns", columns: parsedCols });
+          }
+          columnsCollect = null;
+          continue;
+        }
+
+        const colMatch = COLUMN_HEADER_REGEX.exec(trimmed);
+        if (colMatch) {
+          const rawAttrs = colMatch[1] ?? "";
+          const attrs = rawAttrs ? parseDirectiveAttributes(rawAttrs) : {};
+          columnsCollect.columns.push({
+            width: clampColumnWidth(attrs.width),
+            lines: [],
+          });
+          continue;
+        }
+      }
+
+      const activeCol = columnsCollect.columns[columnsCollect.columns.length - 1];
+      if (activeCol) {
+        activeCol.lines.push(line);
+      }
+      continue;
+    }
+
     if (mathBuffer !== null) {
       if (line.trim() === "$$") {
         segments.push({
@@ -169,6 +329,12 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
 
     if (!activeFence) {
       const trimmed = line.trim();
+      if (trimmed === ":::columns") {
+        flushBuffer();
+        columnsCollect = { columns: [], fence: null };
+        continue;
+      }
+
       if (trimmed === "$$") {
         flushBuffer();
         mathBuffer = [];
@@ -185,6 +351,13 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
         continue;
       }
 
+      const imageDirective = parseImageMarkdownLine(line);
+      if (imageDirective) {
+        flushBuffer();
+        segments.push(imageDirective);
+        continue;
+      }
+
       const directive = parseMerakDirective(line);
       if (directive) {
         flushBuffer();
@@ -194,6 +367,16 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
     }
 
     buffer.push(line);
+  }
+
+  if (columnsCollect !== null) {
+    const parsedCols: MerakColumnItem[] = columnsCollect.columns.map((col) => ({
+      width: col.width,
+      markdown: col.lines.join("\n").trim(),
+    }));
+    if (parsedCols.length > 0) {
+      segments.push({ kind: "columns", columns: parsedCols });
+    }
   }
 
   if (mathBuffer !== null) {
@@ -214,10 +397,19 @@ export function joinMarkdownSegments(parts: readonly string[]): string {
 export function extractDocExcerpt(markdown: string, maxLength = 240): string {
   const cleaned = markdown
     .split(/\r?\n/)
-    .filter((line) => !parseMerakDirective(line) && line.trim() !== "$$")
+    .filter((line) => {
+      const trimmed = line.trim();
+      return (
+        !parseMerakDirective(line) &&
+        trimmed !== "$$" &&
+        trimmed !== ":::columns" &&
+        trimmed !== ":::" &&
+        !COLUMN_HEADER_REGEX.test(trimmed)
+      );
+    })
     .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, ""))
     .join(" ")
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)(?:\{[^}]*\})?/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[*`_~]+/g, "")
     .replace(/\s+/g, " ")

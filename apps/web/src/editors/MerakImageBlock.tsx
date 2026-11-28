@@ -205,6 +205,7 @@ function MerakImageBlockView({
     side: "left" | "right";
     startX: number;
     startWidth: number;
+    minWidth: number;
     maxWidth: number;
     alignment: ImageAlignment;
   } | null>(null);
@@ -302,11 +303,14 @@ function MerakImageBlockView({
       if (!frame || !root) return;
 
       const startWidth = frame.getBoundingClientRect().width;
-      const maxWidth = Math.max(240, root.getBoundingClientRect().width);
+      const containerWidth = root.getBoundingClientRect().width;
+      const minWidth = Math.min(120, Math.max(60, Math.round(containerWidth * 0.35)));
+      const maxWidth = Math.max(minWidth, Math.round(containerWidth));
       dragStateRef.current = {
         side,
         startX: event.clientX,
         startWidth,
+        minWidth,
         maxWidth,
         alignment,
       };
@@ -322,7 +326,10 @@ function MerakImageBlockView({
     const rawDelta =
       state.side === "right" ? event.clientX - state.startX : state.startX - event.clientX;
     const scaledDelta = state.alignment === "center" ? rawDelta * 2 : rawDelta;
-    const nextWidth = Math.max(120, Math.min(state.maxWidth, state.startWidth + scaledDelta));
+    const nextWidth = Math.max(
+      state.minWidth,
+      Math.min(state.maxWidth, state.startWidth + scaledDelta),
+    );
     setDragWidth(nextWidth);
   }, []);
 
@@ -334,7 +341,7 @@ function MerakImageBlockView({
         state.side === "right" ? event.clientX - state.startX : state.startX - event.clientX;
       const scaledDelta = state.alignment === "center" ? rawDelta * 2 : rawDelta;
       const finalWidth = Math.round(
-        Math.max(120, Math.min(state.maxWidth, state.startWidth + scaledDelta)),
+        Math.max(state.minWidth, Math.min(state.maxWidth, state.startWidth + scaledDelta)),
       );
       dragStateRef.current = null;
       setDragWidth(null);
@@ -410,7 +417,12 @@ function MerakImageBlockView({
         />
 
         {!isUploading ? (
-          <div className="merak-image-toolbar" role="toolbar" aria-label="Image actions">
+          <div
+            className="merak-image-toolbar"
+            role="toolbar"
+            aria-label="Image actions"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
             {editable ? (
               <>
                 <button
@@ -530,6 +542,7 @@ function MerakImageBlockView({
           value={captionDraft}
           onChange={(event: ChangeEvent<HTMLInputElement>) => setCaptionDraft(event.target.value)}
           onBlur={() => commitCaption(captionDraft)}
+          onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
             event.stopPropagation();

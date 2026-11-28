@@ -61,9 +61,13 @@ export function StaleConflictBanner({
   if (!conflict) return null;
 
   const isDeleted = conflict.type === "node.deleted";
+  const agentSource =
+    conflict.actorType === "agent"
+      ? `MCP agent${conflict.actorLabel ? ` (${conflict.actorLabel})` : ""}`
+      : "another collaborator";
   const headline = isDeleted
-    ? "This document was deleted remotely by another collaborator or MCP agent."
-    : `This document was updated remotely (version ${conflict.version}).`;
+    ? `This document was deleted remotely by ${agentSource}.`
+    : `This document was updated remotely by ${agentSource} (version ${conflict.version}).`;
 
   return (
     <div

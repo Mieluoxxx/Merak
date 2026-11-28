@@ -1,36 +1,8 @@
-import type { McpPermission } from "@merak/shared";
+import type { McpPermission, McpToolGroup } from "@merak/shared";
 import type { AuthContext } from "../services/types.js";
+import { McpScopeError } from "./errors.js";
 
-export class McpToolError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = "McpToolError";
-    this.code = code;
-  }
-}
-
-export class McpScopeError extends McpToolError {
-  constructor(message: string) {
-    super("FORBIDDEN_SCOPE", message);
-    this.name = "McpScopeError";
-  }
-}
-
-export class McpValidationError extends McpToolError {
-  constructor(message: string) {
-    super("VALIDATION_ERROR", message);
-    this.name = "McpValidationError";
-  }
-}
-
-export class McpNotFoundError extends McpToolError {
-  constructor(message: string) {
-    super("NOT_FOUND", message);
-    this.name = "McpNotFoundError";
-  }
-}
+export { McpNotFoundError, McpScopeError, McpToolError, McpValidationError } from "./errors.js";
 
 /**
  * Extracts a raw Bearer token from an HTTP Authorization header.
@@ -51,6 +23,18 @@ export function getEffectivePermission(ctx: AuthContext): McpPermission {
     return ctx.tokenScopes.permission;
   }
   return ctx.authType === "mcp-token" ? "read" : "write";
+}
+
+export function isWriteAllowed(ctx: AuthContext): boolean {
+  return getEffectivePermission(ctx) === "write";
+}
+
+export function isToolGroupAllowed(ctx: AuthContext, group: McpToolGroup): boolean {
+  const allowed = ctx.tokenScopes?.toolGroups;
+  if (!allowed || allowed.length === 0) {
+    return true;
+  }
+  return allowed.includes(group);
 }
 
 /**

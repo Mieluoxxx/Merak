@@ -278,14 +278,22 @@ export function detectStaleConflict(
   if (!editing.editingNodeId) return null;
 
   if (event.type === "node.deleted" && event.nodeId === editing.editingNodeId) {
-    if (editing.currentUserId && event.actorId === editing.currentUserId) {
+    if (
+      event.actorType !== "agent" &&
+      editing.currentUserId &&
+      event.actorId === editing.currentUserId
+    ) {
       return null;
     }
     return event;
   }
 
   if (event.type === "node.updated" && event.nodeId === editing.editingNodeId) {
-    if (editing.currentUserId && event.actorId === editing.currentUserId) {
+    if (
+      event.actorType !== "agent" &&
+      editing.currentUserId &&
+      event.actorId === editing.currentUserId
+    ) {
       return null;
     }
     const isRemoteNewer =

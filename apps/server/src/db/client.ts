@@ -17,6 +17,14 @@ sqlite.pragma("foreign_keys = ON");
 export const db = drizzle(sqlite, { schema });
 
 export function ensureDatabaseReady(): void {
+  const existingFts = sqlite
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'")
+    .get() as { sql?: string } | undefined;
+
+  if (existingFts?.sql && !existingFts.sql.toLowerCase().includes("trigram")) {
+    sqlite.exec("DROP TABLE IF EXISTS nodes_fts;");
+  }
+
   sqlite.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
       node_id UNINDEXED,
@@ -25,8 +33,25 @@ export function ensureDatabaseReady(): void {
       type UNINDEXED,
       title,
       body,
-      tokenize = 'unicode61'
+      tokenize = 'trigram'
     );
+
+    CREATE TABLE IF NOT EXISTS node_revisions (
+      id TEXT PRIMARY KEY,
+      node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      actor_type TEXT NOT NULL DEFAULT 'human' CHECK (actor_type IN ('human', 'agent')),
+      actor_id TEXT NOT NULL,
+      token_id TEXT,
+      token_name TEXT,
+      summary TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS node_revisions_node_ver_idx
+      ON node_revisions(node_id, version);
 
     CREATE TABLE IF NOT EXISTS comment_threads (
       id TEXT PRIMARY KEY,

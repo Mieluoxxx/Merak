@@ -158,6 +158,8 @@ export function createSpaceService(deps: SpaceServiceDeps): SpaceService {
         orgId: ctx.orgId,
         spaceId: row.id,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       return toSpaceDto(row);
@@ -224,6 +226,8 @@ export function createSpaceService(deps: SpaceServiceDeps): SpaceService {
         orgId: ctx.orgId,
         spaceId,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       return toSpaceDto(updated);
@@ -266,6 +270,8 @@ export function createSpaceService(deps: SpaceServiceDeps): SpaceService {
         orgId: ctx.orgId,
         spaceId,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
     },
   };

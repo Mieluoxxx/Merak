@@ -9,6 +9,7 @@ export const API_ROUTES = {
   nodePatch: (nodeId: string) => `/api/nodes/${nodeId}/patch`,
   nodeMove: (nodeId: string) => `/api/nodes/${nodeId}/move`,
   nodeRestore: (nodeId: string) => `/api/nodes/${nodeId}/restore`,
+  nodeRevisions: (nodeId: string) => `/api/nodes/${nodeId}/revisions`,
   nodeComments: (nodeId: string) => `/api/nodes/${nodeId}/comments`,
   nodeCommentThread: (nodeId: string, threadId: string) =>
     `/api/nodes/${nodeId}/comments/${threadId}`,
@@ -19,6 +20,7 @@ export const API_ROUTES = {
   media: "/api/media",
   mediaById: (mediaId: string) => `/api/media/${mediaId}`,
   mediaOrphans: "/api/media/orphans",
+  uploadTicket: (ticket: string) => `/api/upload-tickets/${ticket}`,
   search: "/api/search",
   mcpTokens: "/api/mcp-tokens",
   mcpTokenById: (tokenId: string) => `/api/mcp-tokens/${tokenId}`,

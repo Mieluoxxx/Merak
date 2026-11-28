@@ -21,12 +21,15 @@ import {
   readMediaFile,
   writeMediaFile,
 } from "../media/storage.js";
-import { NotFoundError } from "./errors.js";
+import { detectImageDimensions } from "../media/image-dimensions.js";
+import { BadRequestError, NotFoundError } from "./errors.js";
 import type {
   AuthContext,
+  CreateUploadTicketInput,
   MediaService,
   RealtimeBroadcaster,
   UploadMediaInput,
+  UploadTicketResult,
 } from "./types.js";
 
 type MediaRow = typeof schema.media.$inferSelect;
@@ -76,8 +79,29 @@ export interface MediaServiceDeps {
   realtime: RealtimeBroadcaster;
 }
 
+const DEFAULT_TICKET_MAX_BYTES = 10 * 1024 * 1024;
+const TICKET_TTL_MS = 5 * 60 * 1000;
+
+interface PendingUploadTicket {
+  ctx: AuthContext;
+  filename: string;
+  mimeType?: string;
+  spaceId: string | null;
+  maxBytes: number;
+  expiresAtMs: number;
+}
+
 export function createMediaService(deps: MediaServiceDeps): MediaService {
   const { db, mediaDir, realtime } = deps;
+  const uploadTickets = new Map<string, PendingUploadTicket>();
+
+  function pruneExpiredTickets(nowMs = Date.now()): void {
+    for (const [key, entry] of uploadTickets.entries()) {
+      if (entry.expiresAtMs <= nowMs) {
+        uploadTickets.delete(key);
+      }
+    }
+  }
 
   async function hydrateWithRefs(rows: MediaRow[]): Promise<MediaWithRefsDto[]> {
     if (rows.length === 0) return [];
@@ -150,6 +174,13 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         return toMediaDto(existing);
       }
 
+      const detectedDims =
+        input.width == null || input.height == null
+          ? detectImageDimensions(input.data, input.mimeType)
+          : null;
+      const finalWidth = input.width ?? detectedDims?.width ?? null;
+      const finalHeight = input.height ?? detectedDims?.height ?? null;
+
       const id = `med_${nanoid(16)}`;
       const storageKey = buildStorageKey(ctx.orgId, sha256);
       await writeMediaFile(mediaDir, storageKey, input.data);
@@ -163,8 +194,8 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         filename: input.filename,
         mimeType: input.mimeType,
         sizeBytes: input.data.byteLength,
-        width: input.width ?? null,
-        height: input.height ?? null,
+        width: finalWidth,
+        height: finalHeight,
         storageKey,
         createdBy: ctx.userId,
         createdAt: now,
@@ -178,9 +209,87 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         spaceId,
         mediaId: id,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
 
       return toMediaDto(row);
+    },
+
+    async createUploadTicket(
+      ctx: AuthContext,
+      input: CreateUploadTicketInput,
+    ): Promise<UploadTicketResult> {
+      requireWritePermission(ctx);
+      pruneExpiredTickets();
+
+      const spaceId = input.spaceId ?? null;
+      if (spaceId !== null) {
+        const spaceRows = await db
+          .select({ id: schema.spaces.id })
+          .from(schema.spaces)
+          .where(
+            and(eq(schema.spaces.id, spaceId), eq(schema.spaces.orgId, ctx.orgId)),
+          )
+          .limit(1);
+        if (spaceRows.length === 0) {
+          throw new NotFoundError("Space not found");
+        }
+        requireSpaceAccess(ctx, spaceId);
+      }
+
+      const maxBytes = Math.min(
+        Math.max(1024, Math.trunc(input.maxBytes ?? DEFAULT_TICKET_MAX_BYTES)),
+        25 * 1024 * 1024,
+      );
+      const ticket = `tkt_${nanoid(24)}`;
+      const expiresAtMs = Date.now() + TICKET_TTL_MS;
+      uploadTickets.set(ticket, {
+        ctx,
+        filename: input.filename,
+        mimeType: input.mimeType,
+        spaceId,
+        maxBytes,
+        expiresAtMs,
+      });
+
+      return {
+        ticket,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        maxBytes,
+      };
+    },
+
+    async consumeUploadTicket(
+      ticket: string,
+      payload: { data: Buffer; filename?: string; mimeType?: string },
+    ): Promise<MediaDto> {
+      pruneExpiredTickets();
+      const entry = uploadTickets.get(ticket);
+      if (!entry) {
+        throw new NotFoundError("Upload ticket is invalid or expired");
+      }
+      if (payload.data.byteLength === 0) {
+        throw new BadRequestError("Uploaded payload is empty");
+      }
+      if (payload.data.byteLength > entry.maxBytes) {
+        throw new BadRequestError(
+          `Uploaded payload exceeds ticket limit of ${entry.maxBytes} bytes`,
+        );
+      }
+
+      // Single-use consumption: delete immediately before writing media.
+      uploadTickets.delete(ticket);
+
+      return this.uploadMedia(entry.ctx, {
+        spaceId: entry.spaceId,
+        filename: payload.filename?.trim() || entry.filename,
+        mimeType:
+          payload.mimeType && payload.mimeType !== "application/octet-stream"
+            ? payload.mimeType
+            : entry.mimeType || payload.mimeType || "application/octet-stream",
+        data: payload.data,
+      });
     },
 
     async listMedia(
@@ -300,6 +409,8 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         spaceId: row.spaceId,
         mediaId: row.id,
         actorId: ctx.userId,
+        actorType: ctx.actorType,
+        actorLabel: ctx.tokenName,
       });
     },
 

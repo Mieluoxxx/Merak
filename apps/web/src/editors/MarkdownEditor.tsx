@@ -8,6 +8,7 @@ import {
   insertOrUpdateBlockForSlashMenu,
 } from "@blocknote/core";
 import { SyntaxHighlightingExtension } from "@blocknote/core/extensions";
+import { en as blockNoteEnLocale } from "@blocknote/core/locales";
 import {
   createReactBlockSpec,
   type DefaultReactSuggestionItem,
@@ -17,6 +18,12 @@ import {
   SuggestionMenuController,
   useCreateBlockNote,
 } from "@blocknote/react";
+import {
+  getMultiColumnSlashMenuItems,
+  locales as multiColumnLocales,
+  multiColumnDropCursor,
+  withMultiColumn,
+} from "@blocknote/xl-multi-column";
 import {
   type AssetEditorProps,
   extractCanvasText,
@@ -46,7 +53,6 @@ import {
   MenuItemIcon,
   MenuTrigger,
   Stack,
-  Toolbar,
   toast,
 } from "@merak/ui";
 import { colors, font, radius, shadow, space, zIndex } from "@merak/ui/tokens.stylex";
@@ -60,7 +66,6 @@ import {
   Copy,
   CopyPlus,
   ExternalLink,
-  FilePlus2,
   FileText,
   Folder,
   Heading1,
@@ -74,7 +79,6 @@ import {
   Quote,
   Radical,
   Sigma,
-  Sparkles,
   Trash2,
   Type,
   X,
@@ -90,6 +94,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   type BlockTextLike,
   countWordsAndChars,
@@ -140,12 +145,17 @@ import {
   parseArtifactBridgeMessage,
 } from "./htmlHelpers.js";
 import {
+  clampColumnWidth,
   clampEmbedHeight,
+  clampImageWidth,
   DEFAULT_EMBED_HEIGHT,
   extractDocExcerpt,
   formatChildDirective,
+  formatColumnsDirective,
   formatEmbedDirective,
+  formatImageMarkdown,
   joinMarkdownSegments,
+  normalizeImageAlignment,
   splitMarkdownWithDirectives,
 } from "./markdownHelpers.js";
 import {
@@ -183,28 +193,6 @@ const styles = stylex.create({
     borderStyle: "none",
     borderRadius: 0,
     overflow: "hidden",
-  },
-  toolbar: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: space.sm,
-    width: "100%",
-    maxWidth: "720px",
-    marginInline: "auto",
-    paddingBlock: "6px",
-    paddingInline: "24px",
-    backgroundColor: "transparent",
-    borderWidth: 0,
-    borderStyle: "none",
-    borderRadius: 0,
-    flexShrink: 0,
-  },
-  toolbarAction: {
-    height: "28px",
-    paddingInline: "10px",
-    fontSize: font.sizeXs,
   },
   hintText: {
     fontSize: font.sizeXs,
@@ -411,6 +399,8 @@ const styles = stylex.create({
 const NON_CONVERTIBLE_BLOCK_TYPES = new Set([
   "merakChild",
   "merakEmbed",
+  "columnList",
+  "column",
   "image",
   "file",
   "video",
@@ -773,36 +763,38 @@ function extractImageFilesFromDataTransfer(dataTransfer: DataTransfer | null): F
   return [];
 }
 
-const merakMarkdownSchema = BlockNoteSchema.create({
-  blockSpecs: {
-    ...defaultBlockSpecs,
-    codeBlock: createMerakCodeBlockSpec(),
-    image: createMerakImageBlockSpec(),
-    merakBlockEquation: createMerakBlockEquationSpec(),
-    merakChild: createMerakChildBlock(),
-    merakEmbed: createMerakEmbedBlock(),
-  },
-  inlineContentSpecs: {
-    ...defaultInlineContentSpecs,
-    merakEquation: createMerakInlineEquationSpec(),
-  },
-});
+const merakMarkdownSchema = withMultiColumn(
+  BlockNoteSchema.create({
+    blockSpecs: {
+      ...defaultBlockSpecs,
+      codeBlock: createMerakCodeBlockSpec(),
+      image: createMerakImageBlockSpec(),
+      merakBlockEquation: createMerakBlockEquationSpec(),
+      merakChild: createMerakChildBlock(),
+      merakEmbed: createMerakEmbedBlock(),
+    },
+    inlineContentSpecs: {
+      ...defaultInlineContentSpecs,
+      merakEquation: createMerakInlineEquationSpec(),
+    },
+  }),
+);
 
 type MerakMarkdownEditorInstance = typeof merakMarkdownSchema.BlockNoteEditor;
 type MerakPartialBlock = typeof merakMarkdownSchema.PartialBlock;
 
 function serializeEditorToMerakMarkdown(
   editor: MerakMarkdownEditorInstance,
-  blocks: typeof editor.document = editor.document,
+  blocks: readonly Record<string, unknown>[] = editor.document as unknown as readonly Record<string, unknown>[],
 ): string {
   const parts: string[] = [];
-  let standardGroup: typeof editor.document = [];
+  let standardGroup: Record<string, unknown>[] = [];
 
   const flushStandardGroup = () => {
     if (standardGroup.length === 0) return;
     const { blocks: prepared, equations } = replaceInlineEquationsWithPlaceholders(standardGroup);
     const md = restoreInlineMathInMarkdown(
-      editor.blocksToMarkdownLossy(prepared as typeof editor.document),
+      editor.blocksToMarkdownLossy(prepared as unknown as typeof editor.document),
       equations,
     );
     if (md.trim().length > 0) {
@@ -811,36 +803,77 @@ function serializeEditorToMerakMarkdown(
     standardGroup = [];
   };
 
-  for (const block of blocks) {
-    if (block.type === "merakChild") {
+  for (const rawBlock of blocks) {
+    const blockType = rawBlock.type;
+    const props = (rawBlock.props ?? {}) as Record<string, unknown>;
+    const children = Array.isArray(rawBlock.children)
+      ? (rawBlock.children as readonly Record<string, unknown>[])
+      : [];
+
+    if (blockType === "merakChild") {
       flushStandardGroup();
-      if (block.props.nodeId) {
+      const nodeId = typeof props.nodeId === "string" ? props.nodeId : "";
+      if (nodeId) {
+        const nodeType = typeof props.nodeType === "string" ? props.nodeType : "doc";
+        const title = typeof props.title === "string" ? props.title : "Untitled";
         parts.push(
           formatChildDirective({
-            nodeId: block.props.nodeId,
-            nodeType: isNodeType(block.props.nodeType) ? block.props.nodeType : "doc",
-            title: block.props.title,
+            nodeId,
+            nodeType: isNodeType(nodeType) ? nodeType : "doc",
+            title,
           }),
         );
       }
-    } else if (block.type === "merakEmbed") {
+    } else if (blockType === "merakEmbed") {
       flushStandardGroup();
-      if (block.props.nodeId) {
+      const nodeId = typeof props.nodeId === "string" ? props.nodeId : "";
+      if (nodeId) {
         parts.push(
           formatEmbedDirective({
-            nodeId: block.props.nodeId,
-            height: clampEmbedHeight(block.props.height),
+            nodeId,
+            height: clampEmbedHeight(props.height),
           }),
         );
       }
-    } else if (block.type === "merakBlockEquation") {
+    } else if (blockType === "merakBlockEquation") {
       flushStandardGroup();
-      const formatted = formatBlockEquationMarkdown(block.props.latex);
+      const latex = typeof props.latex === "string" ? props.latex : "";
+      const formatted = formatBlockEquationMarkdown(latex);
       if (formatted) {
         parts.push(formatted);
       }
+    } else if (blockType === "image") {
+      flushStandardGroup();
+      const url = typeof props.url === "string" ? props.url : "";
+      if (url) {
+        parts.push(
+          formatImageMarkdown({
+            url,
+            caption: typeof props.caption === "string" ? props.caption : "",
+            previewWidth: clampImageWidth(props.previewWidth),
+            textAlignment: normalizeImageAlignment(props.textAlignment),
+          }),
+        );
+      }
+    } else if (blockType === "columnList") {
+      flushStandardGroup();
+      const cols = children
+        .filter((child) => child.type === "column")
+        .map((col) => {
+          const colProps = (col.props ?? {}) as Record<string, unknown>;
+          const colChildren = Array.isArray(col.children)
+            ? (col.children as readonly Record<string, unknown>[])
+            : [];
+          return {
+            width: clampColumnWidth(colProps.width),
+            markdown: serializeEditorToMerakMarkdown(editor, colChildren),
+          };
+        });
+      if (cols.length > 0) {
+        parts.push(formatColumnsDirective(cols));
+      }
     } else {
-      standardGroup.push(block);
+      standardGroup.push(rawBlock);
     }
   }
 
@@ -883,10 +916,38 @@ function parseMerakMarkdownToBlocks(
           latex: segment.latex,
         },
       });
+    } else if (segment.kind === "image") {
+      blocks.push({
+        type: "image",
+        props: {
+          url: segment.url,
+          caption: segment.caption,
+          ...(segment.previewWidth !== undefined ? { previewWidth: segment.previewWidth } : {}),
+          ...(segment.textAlignment !== undefined ? { textAlignment: segment.textAlignment } : {}),
+        },
+      });
+    } else if (segment.kind === "columns") {
+      if (segment.columns.length >= 2) {
+        blocks.push({
+          type: "columnList",
+          children: segment.columns.map((col) => {
+            const colBlocks = parseMerakMarkdownToBlocks(editor, col.markdown);
+            const normalizedChildren =
+              colBlocks.length > 0 ? colBlocks : ([{ type: "paragraph" }] as MerakPartialBlock[]);
+            return {
+              type: "column",
+              props: { width: clampColumnWidth(col.width) },
+              children: normalizedChildren as unknown as never[],
+            };
+          }),
+        } as unknown as MerakPartialBlock);
+      } else if (segment.columns[0]) {
+        blocks.push(...parseMerakMarkdownToBlocks(editor, segment.columns[0].markdown));
+      }
     } else {
       const { markdown: extracted, equations } = extractInlineMathPlaceholders(segment.markdown);
       const parsed = editor.tryParseMarkdownToBlocks(extracted);
-      blocks.push(...hydrateInlineEquationPlaceholders(parsed, equations));
+      blocks.push(...(hydrateInlineEquationPlaceholders(parsed, equations) as MerakPartialBlock[]));
     }
   }
 
@@ -899,6 +960,9 @@ export function MarkdownEditor({
   theme,
   onChange,
   onSave,
+  onTitleChange,
+  onTitleCommit,
+  headerActionsContainer,
   onUploadMedia,
   onCreateChild,
   onOpenNode,
@@ -932,6 +996,17 @@ export function MarkdownEditor({
   );
   const [commentRailActive, setCommentRailActive] = useState(false);
   const [activeCommentThreadId, setActiveCommentThreadId] = useState<string | null>(null);
+  const [commentRequest, setCommentRequest] = useState<{ blockId: string; seq: number } | null>(
+    null,
+  );
+
+  const handleRequestCommentBlock = useCallback(
+    (blockId: string) => {
+      if (readOnly) return;
+      setCommentRequest((prev) => ({ blockId, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [readOnly],
+  );
 
   const handleCommentDisplayModeChange = useCallback((mode: CommentDisplayMode) => {
     setCommentDisplayMode(mode);
@@ -962,6 +1037,11 @@ export function MarkdownEditor({
   const editor = useCreateBlockNote(
     {
       schema: merakMarkdownSchema,
+      dropCursor: multiColumnDropCursor,
+      dictionary: {
+        ...blockNoteEnLocale,
+        multi_column: multiColumnLocales.en,
+      },
       extensions: [syntaxHighlighting],
       uploadFile: async (file: File) => {
         const media = await onUploadMediaRef.current(file);
@@ -1116,8 +1196,8 @@ export function MarkdownEditor({
           anchorBlock.type === "paragraph" &&
           extractBlockPlainText(anchorBlock).trim() === ""
         ) {
-          const result = editor.replaceBlocks([anchorBlock.id], [blockSpec]);
-          insertedId = result.insertedBlocks[0]?.id;
+          editor.updateBlock(anchorBlock.id, blockSpec);
+          insertedId = anchorBlock.id;
         } else {
           const result = editor.insertBlocks([blockSpec], anchorBlockId, "after");
           insertedId = result[0]?.id;
@@ -1221,7 +1301,7 @@ export function MarkdownEditor({
           props: { url: plainText, name: filename, caption: "" },
         };
         if (anchor.type === "paragraph" && extractBlockPlainText(anchor).trim() === "") {
-          editor.replaceBlocks([anchor.id], [imageBlock]);
+          editor.updateBlock(anchor.id, imageBlock);
         } else {
           editor.insertBlocks([imageBlock], anchor.id, "after");
         }
@@ -1273,11 +1353,26 @@ export function MarkdownEditor({
   const handleEditorKeyDownCapture = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (readOnly || event.nativeEvent.isComposing) return;
-      if (event.key !== "Enter" && event.key !== " ") return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-merak-equation-popover="true"], [data-merak-code-lang-popover="true"]')) {
+      if (
+        target?.closest(
+          'input, textarea, [data-merak-comments="true"], [data-merak-equation-popover="true"], [data-merak-code-lang-popover="true"]',
+        )
+      ) {
         return;
       }
+
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
+        const blockId = editor.getTextCursorPosition()?.block?.id;
+        if (blockId) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleRequestCommentBlock(blockId);
+        }
+        return;
+      }
+
+      if (event.key !== "Enter" && event.key !== " ") return;
       const cursor = editor.getTextCursorPosition();
       const block = cursor?.block;
       if (!block || block.type !== "paragraph") return;
@@ -1286,15 +1381,12 @@ export function MarkdownEditor({
       event.preventDefault();
       event.stopPropagation();
       markBlockEquationAutoOpen(block.id);
-      const replaced = editor.replaceBlocks([block.id], [
-        { id: block.id, type: "merakBlockEquation", props: { latex: "" } },
-      ]);
-      const inserted = replaced.insertedBlocks[0];
-      if (inserted?.id) {
-        markBlockEquationAutoOpen(inserted.id);
-      }
+      editor.updateBlock(block.id, {
+        type: "merakBlockEquation",
+        props: { latex: "" },
+      });
     },
-    [editor, readOnly],
+    [editor, handleRequestCommentBlock, readOnly],
   );
 
   const handleSave = useCallback(async () => {
@@ -1326,8 +1418,13 @@ export function MarkdownEditor({
   }, [editor]);
 
   const renderSideMenu = useCallback(
-    () => <MerakSideMenu onActiveBlockChange={setActiveHandleBlockId} />,
-    [],
+    () => (
+      <MerakSideMenu
+        onActiveBlockChange={setActiveHandleBlockId}
+        onCommentBlock={handleRequestCommentBlock}
+      />
+    ),
+    [handleRequestCommentBlock],
   );
 
   const sideMenuFloatingOptions = useMemo(
@@ -1410,7 +1507,21 @@ export function MarkdownEditor({
   const getCustomSlashMenuItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
       const defaultItems = getDefaultReactSlashMenuItems(editor);
+      const multiColumnItems = getMultiColumnSlashMenuItems(editor).map((item) => ({
+        ...item,
+        aliases: [...(item.aliases ?? []), "columns", "side by side", "horizontal", "分栏", "并排"],
+      }));
       const merakItems: DefaultReactSuggestionItem[] = [
+        {
+          title: "Subfolder",
+          subtext: "Create and link a nested workspace folder",
+          aliases: ["subfolder", "folder", "dir", "directory", "文件夹", "子文件夹"],
+          group: "Merak",
+          icon: <Folder size={16} />,
+          onItemClick: () => {
+            void createAndInsertChildBlock("folder", "Untitled Folder");
+          },
+        },
         {
           title: "Subpage",
           subtext: "Create and link a nested Markdown document",
@@ -1493,7 +1604,7 @@ export function MarkdownEditor({
         },
       ];
 
-      return filterSuggestionItems([...merakItems, ...defaultItems], query);
+      return filterSuggestionItems([...merakItems, ...multiColumnItems, ...defaultItems], query);
     },
     [createAndInsertChildBlock, editor],
   );
@@ -1505,7 +1616,10 @@ export function MarkdownEditor({
         .map((id) => editor.getBlock(id))
         .filter((b): b is NonNullable<typeof b> => b !== undefined);
       if (blocks.length === 0) return;
-      const markdown = serializeEditorToMerakMarkdown(editor, blocks);
+      const markdown = serializeEditorToMerakMarkdown(
+        editor,
+        blocks as unknown as readonly Record<string, unknown>[],
+      );
       try {
         await navigator.clipboard.writeText(markdown);
         toast.success(`Copied ${blocks.length} ${blocks.length === 1 ? "block" : "blocks"}`);
@@ -1589,55 +1703,27 @@ export function MarkdownEditor({
         aria-label={`Markdown Editor: ${node.title}`}
         {...stylex.props(styles.root)}
       >
-        <Toolbar aria-label="Markdown toolbar" {...stylex.props(styles.toolbar)}>
-          <Inline gap="sm">
-            <Badge tone="accent">Markdown</Badge>
-            {readOnly ? (
-              <Badge tone="neutral">Read-only</Badge>
-            ) : (
-              <span {...stylex.props(styles.hintText)}>
-                Type / for subpages, embeds &amp; blocks
-              </span>
-            )}
-          </Inline>
-
-          <Inline gap="xs">
-            {!readOnly ? (
+        {headerActionsContainer
+          ? createPortal(
               <>
-                <Button
-                  data-variant="ghost"
-                  {...stylex.props(styles.toolbarAction)}
-                  onClick={() => void createAndInsertChildBlock("doc", "Untitled Page")}
-                >
-                  <FilePlus2 size={14} />
-                  <span>Subpage</span>
-                </Button>
-                <Button
-                  data-variant="ghost"
-                  {...stylex.props(styles.toolbarAction)}
-                  onClick={() => setEmbedDialogOpen(true)}
-                >
-                  <Sparkles size={14} />
-                  <span>Embed</span>
-                </Button>
-              </>
-            ) : null}
-            <MarkdownCommentsToolbarButton
-              nodeId={node.id}
-              readOnly={readOnly}
-              displayMode={commentDisplayMode}
-              onDisplayModeChange={handleCommentDisplayModeChange}
-              theme={theme}
-              onSelectThread={setActiveCommentThreadId}
-            />
-            <DocAppearancePopover
-              settings={docAppearance}
-              onChange={handleAppearanceChange}
-              onCopyPageMarkdown={handleCopyPageMarkdown}
-              getPageStats={getPageStats}
-            />
-          </Inline>
-        </Toolbar>
+                <MarkdownCommentsToolbarButton
+                  nodeId={node.id}
+                  readOnly={readOnly}
+                  displayMode={commentDisplayMode}
+                  onDisplayModeChange={handleCommentDisplayModeChange}
+                  theme={theme}
+                  onSelectThread={setActiveCommentThreadId}
+                />
+                <DocAppearancePopover
+                  settings={docAppearance}
+                  onChange={handleAppearanceChange}
+                  onCopyPageMarkdown={handleCopyPageMarkdown}
+                  getPageStats={getPageStats}
+                />
+              </>,
+              headerActionsContainer,
+            )
+          : null}
 
         <div {...stylex.props(styles.editorStage)}>
           <div
@@ -1660,6 +1746,52 @@ export function MarkdownEditor({
             className="merak-editor-canvas"
             data-comment-rail={commentRailActive ? "true" : undefined}
           >
+          <div className="merak-page-title-wrap">
+            <textarea
+              rows={1}
+              aria-label="Page title"
+              placeholder="New page"
+              readOnly={readOnly}
+              value={node.title}
+              className="merak-page-title-input"
+              onChange={(event) => {
+                onTitleChange?.(event.target.value.replace(/\r?\n/g, " "));
+              }}
+              onBlur={() => {
+                void onTitleCommit?.();
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void onTitleCommit?.();
+                  const firstBlock = editor.document[0];
+                  if (firstBlock) {
+                    try {
+                      editor.setTextCursorPosition(firstBlock.id, "start");
+                      editor.focus();
+                    } catch {
+                      // Ignore if the first block cannot accept a text cursor.
+                    }
+                  }
+                } else if (event.key === "ArrowDown") {
+                  const el = event.currentTarget;
+                  if (el.selectionStart === el.value.length && el.selectionEnd === el.value.length) {
+                    event.preventDefault();
+                    const firstBlock = editor.document[0];
+                    if (firstBlock) {
+                      try {
+                        editor.setTextCursorPosition(firstBlock.id, "start");
+                        editor.focus();
+                      } catch {
+                        // Ignore if the first block cannot accept a text cursor.
+                      }
+                    }
+                  }
+                }
+              }}
+            />
+          </div>
           <BlockNoteView
             editor={editor}
             theme={theme}
@@ -1697,6 +1829,7 @@ export function MarkdownEditor({
             activeThreadId={activeCommentThreadId}
             onActiveThreadIdChange={setActiveCommentThreadId}
             onRailActiveChange={setCommentRailActive}
+            commentRequest={commentRequest}
           />
           </div>
 

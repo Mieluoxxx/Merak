@@ -6,16 +6,21 @@ import type {
   CreateSpaceInput,
   McpPermission,
   McpTokenDto,
+  McpToolGroup,
   MediaDto,
   MediaWithRefsDto,
   MoveNodeInput,
   NodeDetailDto,
+  NodeRevisionDetailDto,
+  NodeRevisionDto,
   NodeTreeItemDto,
+  NodeType,
   PatchDocInput,
   ReplyCommentInput,
   SearchResultDto,
   SpaceDto,
   SpaceVisibility,
+  TextEditOp,
   UpdateCommentMessageInput,
   UpdateCommentThreadInput,
   UpdateNodeInput,
@@ -28,9 +33,13 @@ export interface AuthContext {
   orgId: string;
   role: string;
   authType: "session" | "mcp-token";
+  actorType: "human" | "agent";
+  tokenId?: string;
+  tokenName?: string;
   tokenScopes?: {
     spaceIds: string[] | "*";
     permission: McpPermission;
+    toolGroups?: McpToolGroup[];
   };
 }
 
@@ -42,16 +51,37 @@ export interface SpaceService {
   deleteSpace(ctx: AuthContext, spaceId: string): Promise<void>;
 }
 
+export interface ApplyTextEditsInput {
+  edits: TextEditOp[];
+  title?: string;
+  icon?: string | null;
+  expectedVersion?: number;
+  allowedTypes?: NodeType[];
+  summary?: string;
+}
+
 export interface NodeService {
   getTree(ctx: AuthContext, spaceId: string): Promise<NodeTreeItemDto[]>;
   getNode(ctx: AuthContext, nodeId: string): Promise<NodeDetailDto | null>;
   createNode(ctx: AuthContext, input: CreateNodeInput): Promise<NodeDetailDto>;
   updateNode(ctx: AuthContext, nodeId: string, input: UpdateNodeInput): Promise<NodeDetailDto>;
   patchDoc(ctx: AuthContext, nodeId: string, input: PatchDocInput): Promise<NodeDetailDto>;
+  applyTextEdits(ctx: AuthContext, nodeId: string, input: ApplyTextEditsInput): Promise<NodeDetailDto>;
   moveNode(ctx: AuthContext, nodeId: string, input: MoveNodeInput): Promise<NodeDetailDto>;
   softDeleteNode(ctx: AuthContext, nodeId: string): Promise<void>;
   restoreNode(ctx: AuthContext, nodeId: string): Promise<NodeDetailDto>;
   listTrash(ctx: AuthContext, spaceId?: string): Promise<NodeDetailDto[]>;
+  listRevisions(ctx: AuthContext, nodeId: string, limit?: number): Promise<NodeRevisionDto[]>;
+  getRevision(
+    ctx: AuthContext,
+    nodeId: string,
+    revisionIdOrVersion: string | number,
+  ): Promise<NodeRevisionDetailDto | null>;
+  restoreRevision(
+    ctx: AuthContext,
+    nodeId: string,
+    revisionIdOrVersion: string | number,
+  ): Promise<NodeDetailDto>;
 }
 
 export interface UploadMediaInput {
@@ -63,8 +93,26 @@ export interface UploadMediaInput {
   height?: number | null;
 }
 
+export interface CreateUploadTicketInput {
+  filename: string;
+  mimeType?: string;
+  spaceId?: string | null;
+  maxBytes?: number;
+}
+
+export interface UploadTicketResult {
+  ticket: string;
+  expiresAt: string;
+  maxBytes: number;
+}
+
 export interface MediaService {
   uploadMedia(ctx: AuthContext, input: UploadMediaInput): Promise<MediaDto>;
+  createUploadTicket(ctx: AuthContext, input: CreateUploadTicketInput): Promise<UploadTicketResult>;
+  consumeUploadTicket(
+    ticket: string,
+    payload: { data: Buffer; filename?: string; mimeType?: string },
+  ): Promise<MediaDto>;
   listMedia(ctx: AuthContext, spaceId?: string | null): Promise<MediaWithRefsDto[]>;
   listOrphans(ctx: AuthContext): Promise<MediaWithRefsDto[]>;
   getMediaMeta(ctx: AuthContext, mediaId: string): Promise<MediaDto | null>;
@@ -77,7 +125,7 @@ export interface SearchService {
   search(
     ctx: AuthContext,
     query: string,
-    opts?: { spaceId?: string; limit?: number },
+    opts?: { spaceId?: string; types?: NodeType[]; limit?: number },
   ): Promise<SearchResultDto[]>;
   indexNode(node: {
     id: string;
@@ -137,6 +185,8 @@ export interface CommentService {
     messageId: string,
   ): Promise<{ threadDeleted: boolean; thread: CommentThreadDto | null }>;
   deleteThread(ctx: AuthContext, nodeId: string, threadId: string): Promise<void>;
+  reanchorOpenThreads(nodeId: string, markdown: string): Promise<void>;
+  getOpenCountsBySpace(ctx: AuthContext, spaceId: string): Promise<Map<string, number>>;
 }
 
 export interface RealtimeBroadcaster {

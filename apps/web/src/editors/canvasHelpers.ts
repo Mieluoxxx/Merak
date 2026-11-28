@@ -61,6 +61,44 @@ export interface MerakFlowEdgeData extends Record<string, unknown> {
 export type MerakFlowEdge = FlowEdge<MerakFlowEdgeData>;
 
 const CANVAS_SIDES: ReadonlySet<string> = new Set(["top", "right", "bottom", "left"]);
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico)(?:[?#].*)?$/i;
+
+export function isCanvasImageFileNode(data: CanvasFileFlowData): boolean {
+  if (data.nodeId) return false;
+  return (
+    Boolean(data.mediaId) ||
+    data.file.startsWith("/api/media/") ||
+    data.file.startsWith("data:image/") ||
+    data.file.startsWith("blob:") ||
+    IMAGE_FILE_EXT_RE.test(data.file)
+  );
+}
+
+export function resolveCanvasImageUrl(data: CanvasFileFlowData): string | null {
+  if (!isCanvasImageFileNode(data)) return null;
+  return data.mediaId ? `/api/media/${data.mediaId}` : data.file;
+}
+
+export function computeCanvasImageSize(
+  naturalWidth: number,
+  naturalHeight: number,
+  maxSide = 420,
+): { width: number; height: number } {
+  if (
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0
+  ) {
+    return { width: 320, height: 240 };
+  }
+  const longest = Math.max(naturalWidth, naturalHeight);
+  const scale = longest > maxSide ? maxSide / longest : longest < 80 ? 80 / longest : 1;
+  return {
+    width: Math.max(48, Math.round(naturalWidth * scale)),
+    height: Math.max(48, Math.round(naturalHeight * scale)),
+  };
+}
 
 function parseHandleSide(handleId: string | null | undefined): CanvasSide | undefined {
   if (!handleId) return undefined;

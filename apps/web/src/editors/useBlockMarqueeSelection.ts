@@ -50,6 +50,8 @@ const INTERACTIVE_START_SELECTOR = [
   '[data-merak-equation-popover="true"]',
   '[data-merak-image-block="true"]',
   '[data-merak-comments="true"]',
+  ".bn-column-resize-border",
+  ".merak-page-title-wrap",
 ].join(", ");
 
 const UI_OVERLAY_SELECTOR = [

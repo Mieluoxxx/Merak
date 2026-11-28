@@ -169,6 +169,32 @@ export const nodes = sqliteTable(
   ],
 );
 
+export const nodeRevisions = sqliteTable(
+  "node_revisions",
+  {
+    id: text("id").primaryKey(),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    title: text("title").notNull(),
+    content: text("content").notNull(),
+    actorType: text("actor_type", { enum: ["human", "agent"] })
+      .notNull()
+      .default("human"),
+    actorId: text("actor_id").notNull(),
+    tokenId: text("token_id"),
+    tokenName: text("token_name"),
+    summary: text("summary"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    uniqueIndex("node_revisions_node_ver_idx").on(table.nodeId, table.version),
+  ],
+);
+
 export const media = sqliteTable(
   "media",
   {

@@ -190,9 +190,13 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         orgId: row.orgId,
         role: membership.role,
         authType: "mcp-token",
+        actorType: "agent",
+        tokenId: row.id,
+        tokenName: row.name,
         tokenScopes: {
           spaceIds: parsedScopes.data.spaceIds,
           permission: parsedScopes.data.permission,
+          ...(parsedScopes.data.toolGroups ? { toolGroups: parsedScopes.data.toolGroups } : {}),
         },
       };
     },

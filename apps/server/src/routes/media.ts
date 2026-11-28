@@ -105,4 +105,42 @@ export function mountMediaRoutes(
     await services.media.deleteMedia(ctx, mediaId);
     return c.body(null, 204);
   });
+
+  // Public single-use upload ticket endpoint (authenticated by high-entropy ticket token).
+  app.post("/api/upload-tickets/:ticket", async (c) => {
+    const ticket = c.req.param("ticket");
+    const contentType = c.req.header("content-type") ?? "";
+
+    if (contentType.toLowerCase().includes("multipart/form-data")) {
+      let formData: FormData;
+      try {
+        formData = await c.req.formData();
+      } catch {
+        throw new BadRequestError("Invalid multipart/form-data payload");
+      }
+      const fileEntry = formData.get("file");
+      if (!(fileEntry instanceof Blob)) {
+        throw new BadRequestError('Missing "file" field in form data');
+      }
+      const data = Buffer.from(await fileEntry.arrayBuffer());
+      const filename =
+        "name" in fileEntry && typeof fileEntry.name === "string" && fileEntry.name.trim()
+          ? fileEntry.name.trim()
+          : undefined;
+      const uploaded = await services.media.consumeUploadTicket(ticket, {
+        data,
+        filename,
+        mimeType: fileEntry.type || undefined,
+      });
+      return c.json(uploaded, 201);
+    }
+
+    const data = Buffer.from(await c.req.arrayBuffer());
+    const mimeType = contentType.split(";")[0]?.trim() || undefined;
+    const uploaded = await services.media.consumeUploadTicket(ticket, {
+      data,
+      mimeType,
+    });
+    return c.json(uploaded, 201);
+  });
 }
