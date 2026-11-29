@@ -1,0 +1,22 @@
+services:
+  merak:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: merak
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATA_DIR: /app/data
+      BACKUP_DIR: /app/data/backups
+      STATIC_DIR: /app/apps/web/dist
+      SERVE_STATIC: "true"
+    ports:
+      - "127.0.0.1:${MERAK_PORT:-3000}:3000"
+    volumes:
+      - ./data:/app/data
+    stop_grace_period: 15s

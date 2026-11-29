@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+**/node_modules
+dist
+**/dist
+data
+*.db
+*.db-wal
+*.db-shm
+*.tsbuildinfo
+.DS_Store
+docs
