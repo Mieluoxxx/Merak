@@ -41,13 +41,14 @@ function formatCompactTree(
   const indent = "  ".repeat(depth + 1);
   for (const node of nodes) {
     const openComments = commentCounts.get(node.id) ?? 0;
+    const lockedTag = node.isLocked ? " [locked]" : "";
     const commentTag = openComments > 0 ? `, ${openComments} comments` : "";
     const childHint =
       maxDepth !== undefined && depth + 1 >= maxDepth && node.children.length > 0
         ? `, +${node.children.length} children`
         : "";
     lines.push(
-      `${indent}${node.id} [${node.type}] ${node.title} (v${node.version}${commentTag}${childHint})`,
+      `${indent}${node.id} [${node.type}] ${node.title}${lockedTag} (v${node.version}${commentTag}${childHint})`,
     );
     if (node.children.length > 0 && (maxDepth === undefined || depth + 1 < maxDepth)) {
       lines.push(...formatCompactTree(node.children, commentCounts, maxDepth, depth + 1));
@@ -96,7 +97,7 @@ export function registerWorkspaceTools(
     {
       title: "Get Workspace Spaces & Node Tree",
       description:
-        "Discover accessible spaces and optionally retrieve a space or subtree in token-efficient compact format (with node IDs, types, versions, and open comment counts).",
+        "Discover accessible spaces and optionally retrieve a space or subtree in token-efficient compact format (with node IDs, types, [locked] state, versions, and open comment counts).",
       inputSchema: {
         spaceId: z
           .string()
@@ -227,7 +228,7 @@ export function registerWorkspaceTools(
     {
       title: "Search Workspace",
       description:
-        "Full-text search (supports Chinese & English substrings) across docs, Excalidraw text, HTML artifacts, and Canvas nodes. Returns nodeId, path, version, updatedAt, and snippet.",
+        "Full-text search (supports Chinese & English substrings) across node titles, structured properties (tags/status/category/etc.), docs, Excalidraw text, HTML artifacts, and Canvas nodes. Returns nodeId, path, version, updatedAt, and snippet.",
       inputSchema: {
         query: z.string().trim().min(1).describe("Search query (supports Chinese & English keywords)."),
         spaceId: z.string().min(1).optional().describe("Optional space ID filter."),

@@ -63,7 +63,22 @@
 .merak-page-title-wrap {
   max-width: 780px;
   margin-inline: auto;
-  padding: 56px 54px 8px;
+  padding: 40px 54px 8px;
+}
+
+.merak-page-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-bottom: 4px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.merak-page-title-wrap:hover .merak-page-title-actions,
+.merak-page-title-wrap:focus-within .merak-page-title-actions {
+  opacity: 1;
 }
 
 [data-merak-editor="markdown"][data-merak-doc-full="true"] .merak-page-title-wrap {

@@ -1,5 +1,11 @@
 import type { MediaDto } from "../schemas/media.js";
-import type { NodeDetailDto, NodeType } from "../schemas/node.js";
+import type {
+  NodeAppearance,
+  NodeDetailDto,
+  NodeProperties,
+  NodePropertiesPatch,
+  NodeType,
+} from "../schemas/node.js";
 
 export interface AssetEditorProps {
   node: NodeDetailDto;
@@ -9,6 +15,12 @@ export interface AssetEditorProps {
   onSave?: (nextContent: string) => Promise<void>;
   onTitleChange?: (nextTitle: string) => void;
   onTitleCommit?: () => void | Promise<void>;
+  onUpdateMeta?: (patch: {
+    isLocked?: boolean;
+    appearance?: Partial<NodeAppearance>;
+    properties?: NodeProperties;
+    propertiesPatch?: NodePropertiesPatch;
+  }) => Promise<void>;
   headerActionsContainer?: HTMLElement | null;
   onUploadMedia: (file: File) => Promise<MediaDto>;
   onCreateChild: (input: {

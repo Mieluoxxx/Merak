@@ -95,6 +95,27 @@ export function mountNodeRoutes(
     return c.json(revisions);
   });
 
+  app.get(`${API_ROUTES.nodes}/:nodeId/revisions/:revisionKey`, async (c) => {
+    const ctx = getAuthContext(c);
+    const nodeId = c.req.param("nodeId");
+    const rawKey = c.req.param("revisionKey");
+    const key = /^\d+$/.test(rawKey) ? Number(rawKey) : rawKey;
+    const revision = await services.nodes.getRevision(ctx, nodeId, key);
+    if (!revision) {
+      throw new NotFoundError("Revision not found");
+    }
+    return c.json(revision);
+  });
+
+  app.post(`${API_ROUTES.nodes}/:nodeId/revisions/:revisionKey/restore`, async (c) => {
+    const ctx = getAuthContext(c);
+    const nodeId = c.req.param("nodeId");
+    const rawKey = c.req.param("revisionKey");
+    const key = /^\d+$/.test(rawKey) ? Number(rawKey) : rawKey;
+    const restored = await services.nodes.restoreRevision(ctx, nodeId, key);
+    return c.json(restored);
+  });
+
   app.get(`${API_ROUTES.nodes}/:nodeId/comments`, async (c) => {
     const ctx = getAuthContext(c);
     const nodeId = c.req.param("nodeId");

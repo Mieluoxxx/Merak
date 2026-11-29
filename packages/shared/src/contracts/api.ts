@@ -10,6 +10,10 @@ export const API_ROUTES = {
   nodeMove: (nodeId: string) => `/api/nodes/${nodeId}/move`,
   nodeRestore: (nodeId: string) => `/api/nodes/${nodeId}/restore`,
   nodeRevisions: (nodeId: string) => `/api/nodes/${nodeId}/revisions`,
+  nodeRevisionById: (nodeId: string, revisionKey: string | number) =>
+    `/api/nodes/${nodeId}/revisions/${revisionKey}`,
+  nodeRevisionRestore: (nodeId: string, revisionKey: string | number) =>
+    `/api/nodes/${nodeId}/revisions/${revisionKey}/restore`,
   nodeComments: (nodeId: string) => `/api/nodes/${nodeId}/comments`,
   nodeCommentThread: (nodeId: string, threadId: string) =>
     `/api/nodes/${nodeId}/comments/${threadId}`,

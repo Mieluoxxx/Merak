@@ -2,6 +2,7 @@ import { API_ROUTES } from "@merak/shared";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { safeFetchBuffer } from "../../media/ssrf.js";
+import { buildMediaMarkdown } from "../../services/media.service.js";
 import type { AppServices, AuthContext } from "../../services/types.js";
 import {
   McpNotFoundError,
@@ -116,11 +117,17 @@ export function registerMediaAndCommentTools(
         {
           title: "Upload Media to Gallery",
           description:
-            "Upload an image or binary file from base64Data or a public http(s) sourceUrl. Automatically detects image width/height and deduplicates by SHA-256. For large local files, prefer create_upload_ticket to avoid base64 token overhead.",
+            "Upload an image or binary file from base64Data or a public http(s) sourceUrl. Automatically detects image width/height, deduplicates by SHA-256, and returns { mediaId, url, markdown, width, height }. For local files, prefer create_upload_ticket.",
           inputSchema: {
             filename: z.string().trim().min(1).max(255),
             mimeType: z.string().trim().min(1).max(128).optional(),
             spaceId: z.string().min(1).nullable().optional(),
+            alt: z
+              .string()
+              .trim()
+              .max(200)
+              .optional()
+              .describe("Optional alt text / caption used in the returned Markdown snippet."),
             width: z.number().int().positive().nullable().optional(),
             height: z.number().int().positive().nullable().optional(),
             base64Data: z.string().min(1).optional(),
@@ -131,7 +138,7 @@ export function registerMediaAndCommentTools(
             destructiveHint: false,
           },
         },
-        async ({ filename, mimeType, spaceId, width, height, base64Data, sourceUrl }) =>
+        async ({ filename, mimeType, spaceId, alt, width, height, base64Data, sourceUrl }) =>
           runTool(async () => {
             assertWritePermission(ctx, "upload_media");
             if (spaceId) {
@@ -174,13 +181,16 @@ export function registerMediaAndCommentTools(
 
             const receipt = {
               id: media.id,
-              url: API_ROUTES.mediaById(media.id),
+              mediaId: media.id,
+              url: media.url,
+              markdown: buildMediaMarkdown(media, alt),
+              filename: media.filename,
               mimeType: media.mimeType,
               sizeBytes: media.sizeBytes,
               width: media.width,
               height: media.height,
             };
-            return new ToolReceipt(receipt, { media, url: receipt.url });
+            return new ToolReceipt(receipt, { media, url: receipt.url, markdown: receipt.markdown });
           }),
       );
 
@@ -189,10 +199,36 @@ export function registerMediaAndCommentTools(
         {
           title: "Create Zero-Token Upload Ticket",
           description:
-            "Generate a single-use, 5-minute upload URL so an agent with shell access can stream local files via curl without burning LLM tokens on base64.",
+            "Generate single or batch (files[], up to 30) single-use 5-minute upload URLs so an agent with shell access can stream local files via curl without burning LLM tokens on base64. POSTing to uploadUrl returns { mediaId, url, markdown, width, height, ref } ready to embed.",
           inputSchema: {
-            filename: z.string().trim().min(1).max(255),
+            filename: z.string().trim().min(1).max(255).optional(),
             mimeType: z.string().trim().min(1).max(128).optional(),
+            alt: z
+              .string()
+              .trim()
+              .max(200)
+              .optional()
+              .describe("Optional alt text / caption echoed into the POST response markdown field."),
+            ref: z
+              .string()
+              .trim()
+              .max(120)
+              .optional()
+              .describe("Optional caller reference echoed back on upload completion."),
+            files: z
+              .array(
+                z.object({
+                  filename: z.string().trim().min(1).max(255),
+                  mimeType: z.string().trim().min(1).max(128).optional(),
+                  maxBytes: z.number().int().min(1024).max(25 * 1024 * 1024).optional(),
+                  alt: z.string().trim().max(200).optional(),
+                  ref: z.string().trim().max(120).optional(),
+                }),
+              )
+              .min(1)
+              .max(30)
+              .optional()
+              .describe("Batch mode: list up to 30 files to issue one upload ticket each."),
             spaceId: z.string().min(1).nullable().optional(),
             maxBytes: z.number().int().min(1024).max(25 * 1024 * 1024).optional(),
           },
@@ -201,28 +237,67 @@ export function registerMediaAndCommentTools(
             destructiveHint: false,
           },
         },
-        async ({ filename, mimeType, spaceId, maxBytes }) =>
+        async ({ filename, mimeType, alt, ref, files, spaceId, maxBytes }) =>
           runTool(async () => {
             assertWritePermission(ctx, "create_upload_ticket");
             if (spaceId) {
               assertSpaceAccess(ctx, spaceId, "create_upload_ticket");
             }
-            const result = await services.media.createUploadTicket(ctx, {
-              filename,
-              mimeType,
-              spaceId,
-              maxBytes,
-            });
-            const uploadPath = API_ROUTES.uploadTicket(result.ticket);
-            const uploadUrl = opts?.baseUrl ? `${opts.baseUrl}${uploadPath}` : uploadPath;
-            const receipt = {
-              ticket: result.ticket,
-              uploadPath,
-              uploadUrl,
-              expiresAt: result.expiresAt,
-              maxBytes: result.maxBytes,
-              curlExample: `curl -sf -F "file=@/path/to/${filename}" "${uploadUrl}"`,
+
+            const hasBatch = Array.isArray(files) && files.length > 0;
+            const hasSingle = typeof filename === "string" && filename.length > 0;
+            if (hasBatch === hasSingle) {
+              throw new McpValidationError(
+                'Provide either "filename" (single upload) or "files" (batch up to 30), not both.',
+              );
+            }
+
+            const buildTicketReceipt = async (item: {
+              filename: string;
+              mimeType?: string;
+              maxBytes?: number;
+              alt?: string;
+              ref?: string;
+            }) => {
+              const result = await services.media.createUploadTicket(ctx, {
+                filename: item.filename,
+                mimeType: item.mimeType,
+                spaceId,
+                maxBytes: item.maxBytes ?? maxBytes,
+                alt: item.alt,
+                ref: item.ref,
+              });
+              const uploadPath = API_ROUTES.uploadTicket(result.ticket);
+              const uploadUrl = opts?.baseUrl ? `${opts.baseUrl}${uploadPath}` : uploadPath;
+              return {
+                ...(item.ref ? { ref: item.ref } : {}),
+                filename: item.filename,
+                ticket: result.ticket,
+                uploadPath,
+                uploadUrl,
+                expiresAt: result.expiresAt,
+                maxBytes: result.maxBytes,
+                curlExample: `curl -sf -F "file=@/path/to/${item.filename}" "${uploadUrl}"`,
+              };
             };
+
+            if (hasBatch) {
+              const tickets = await Promise.all(files!.map((item) => buildTicketReceipt(item)));
+              const receipt = {
+                count: tickets.length,
+                expiresAt: tickets[0]!.expiresAt,
+                tickets,
+              };
+              return new ToolReceipt(receipt, receipt);
+            }
+
+            const receipt = await buildTicketReceipt({
+              filename: filename!,
+              mimeType,
+              maxBytes,
+              alt,
+              ref,
+            });
             return new ToolReceipt(receipt, receipt);
           }),
       );

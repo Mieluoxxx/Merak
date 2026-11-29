@@ -6,6 +6,8 @@ import {
   jsonCanvasDocumentSchema,
   layoutCanvasGraph,
   layoutExcalidrawGraph,
+  nodePropertiesSchema,
+  nodePropertyValueSchema,
   nodeTypeSchema,
   rankAfter,
   rankBefore,
@@ -32,6 +34,7 @@ import {
 } from "../scopes.js";
 import {
   getSiblingsForParent,
+  inspectMarkdownContent,
   isDescendantInTree,
   findNodeInTree,
   toNodeReceiptSummary,
@@ -148,6 +151,9 @@ const createItemSchema = z.object({
   title: z.string().trim().min(1).max(200),
   icon: z.string().trim().max(64).nullable().optional(),
   content: z.string().optional(),
+  properties: nodePropertiesSchema
+    .optional()
+    .describe("Optional structured Merak node properties (text, select, multi_select, date, url, checkbox)."),
   excalidrawGraph: z
     .record(z.string(), z.unknown())
     .optional()
@@ -229,7 +235,14 @@ export function registerNodeTools(
           parentId: node.parentId,
           icon: node.icon,
           hasChildren: node.hasChildren,
+          createdAt: node.createdAt,
+          createdBy: node.createdBy,
+          createdByActor: node.createdByActor,
           updatedBy: node.updatedBy,
+          updatedByActor: node.updatedByActor,
+          isLocked: node.isLocked,
+          appearance: node.appearance,
+          properties: node.properties,
           totalChars: node.content.length,
           totalLines:
             node.content === "" ? 0 : node.content.replace(/\r\n/g, "\n").split("\n").length,
@@ -456,6 +469,7 @@ export function registerNodeTools(
               title: item.title,
               icon: item.icon ?? null,
               content: resolvedNow,
+              ...(item.properties !== undefined ? { properties: item.properties } : {}),
             });
 
             if (item.ref) {
@@ -489,9 +503,25 @@ export function registerNodeTools(
             refs[ref] = node.id;
           }
 
+          const nodeSummaries = await Promise.all(
+            createdNodes.map(async (n) => {
+              if (n.type !== "doc") {
+                return toNodeReceiptSummary(n);
+              }
+              const diagnostics = await inspectMarkdownContent(services, ctx, n.content);
+              return toNodeReceiptSummary(n, {
+                contentChars: diagnostics.contentChars,
+                ...(diagnostics.linkedMediaIds.length > 0
+                  ? { linkedMediaIds: diagnostics.linkedMediaIds }
+                  : {}),
+                ...(diagnostics.warnings.length > 0 ? { warnings: diagnostics.warnings } : {}),
+              });
+            }),
+          );
+
           const receipt = {
             createdCount: createdNodes.length,
-            nodes: createdNodes.map((n) => toNodeReceiptSummary(n)),
+            nodes: nodeSummaries,
             ...(Object.keys(refs).length > 0 ? { refs } : {}),
           };
 
@@ -509,17 +539,21 @@ export function registerNodeTools(
     server.registerTool(
       "manage_node",
       {
-        title: "Rename, Move, Soft-Delete, or Restore Node",
+        title: "Rename, Move, Set Properties, Soft-Delete, or Restore Node",
         description:
-          "Perform structural node lifecycle operations: rename/icon change, move/reorder (LexoRank via beforeNodeId/afterNodeId), soft delete (recoverable), restore from trash, or list_trash.",
+          "Perform structural or metadata node operations: rename/icon change, move/reorder (LexoRank via beforeNodeId/afterNodeId), set_properties (merge or delete structured Merak node properties), soft delete (recoverable), restore from trash, or list_trash.",
         inputSchema: {
           action: z
-            .enum(["rename", "move", "delete", "restore", "list_trash"])
-            .describe("Structural operation."),
+            .enum(["rename", "move", "set_properties", "delete", "restore", "list_trash"])
+            .describe("Structural or metadata operation."),
           nodeId: z.string().min(1).optional().describe("Target node ID (required except for list_trash)."),
           spaceId: z.string().min(1).optional().describe("Optional space ID filter for list_trash."),
           title: z.string().trim().min(1).max(200).optional().describe("New title for action='rename'."),
           icon: z.string().trim().max(64).nullable().optional().describe("New icon for action='rename'."),
+          properties: z
+            .record(z.string().trim().min(1).max(64), nodePropertyValueSchema.nullable())
+            .optional()
+            .describe("Key-value property updates for action='set_properties'. Pass null for a key to delete it."),
           parentId: z
             .string()
             .min(1)
@@ -533,7 +567,7 @@ export function registerNodeTools(
             .int()
             .positive()
             .optional()
-            .describe("Optional optimistic concurrency version for rename."),
+            .describe("Optional optimistic concurrency version for rename or set_properties."),
         },
         annotations: {
           readOnlyHint: false,
@@ -546,6 +580,7 @@ export function registerNodeTools(
         spaceId,
         title,
         icon,
+        properties,
         parentId,
         beforeNodeId,
         afterNodeId,
@@ -596,6 +631,24 @@ export function registerNodeTools(
               expectedVersion,
             });
             const receipt = { action: "renamed", node: toNodeReceiptSummary(updated) };
+            return new ToolReceipt(receipt, receipt);
+          }
+
+          if (action === "set_properties") {
+            if (!properties || Object.keys(properties).length === 0) {
+              throw new McpValidationError(
+                'Provide a non-empty "properties" object when action="set_properties".',
+              );
+            }
+            const updated = await services.nodes.updateNode(ctx, nodeId, {
+              propertiesPatch: properties,
+              expectedVersion,
+            });
+            const receipt = {
+              action: "properties_updated",
+              node: toNodeReceiptSummary(updated),
+              properties: updated.properties,
+            };
             return new ToolReceipt(receipt, receipt);
           }
 

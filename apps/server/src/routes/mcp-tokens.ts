@@ -24,7 +24,7 @@ export function mountMcpTokenRoutes(
   app.delete(`${API_ROUTES.mcpTokens}/:tokenId`, async (c) => {
     const ctx = getAuthContext(c);
     const tokenId = c.req.param("tokenId");
-    await services.mcpTokens.revokeToken(ctx, tokenId);
+    await services.mcpTokens.deleteToken(ctx, tokenId);
     return c.body(null, 204);
   });
 }

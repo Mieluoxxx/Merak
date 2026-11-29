@@ -29,7 +29,6 @@ export const mcpTokenDtoSchema = z.object({
   scopes: mcpTokenScopeSchema,
   lastUsedAt: z.string().nullable(),
   expiresAt: z.string().nullable(),
-  revokedAt: z.string().nullable(),
   createdAt: z.string(),
 });
 export type McpTokenDto = z.infer<typeof mcpTokenDtoSchema>;

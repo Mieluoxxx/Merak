@@ -10,6 +10,8 @@ import {
   type MediaWithRefsDto,
   type MoveNodeInput,
   type NodeDetailDto,
+  type NodeRevisionDetailDto,
+  type NodeRevisionDto,
   type NodeTreeItemDto,
   type ReplyCommentInput,
   type SearchResultDto,
@@ -27,6 +29,8 @@ export const workspaceQueryKeys = {
     visibility ? (["spaces", visibility] as const) : (["spaces"] as const),
   tree: (spaceId: string) => ["tree", spaceId] as const,
   node: (nodeId: string) => ["node", nodeId] as const,
+  revisions: (nodeId: string) => ["revisions", nodeId] as const,
+  revision: (nodeId: string, key: string | number) => ["revision", nodeId, String(key)] as const,
   comments: (nodeId: string) => ["comments", nodeId] as const,
   media: (filter?: { spaceId?: string | null; orphansOnly?: boolean }) => {
     if (!filter) return ["media"] as const;
@@ -146,6 +150,31 @@ export async function deleteNode(nodeId: string): Promise<void> {
   });
 }
 
+// Node Revisions
+export async function fetchNodeRevisions(
+  nodeId: string,
+  limit = 30,
+): Promise<NodeRevisionDto[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  return apiFetch<NodeRevisionDto[]>(`${API_ROUTES.nodeRevisions(nodeId)}?${params.toString()}`);
+}
+
+export async function fetchNodeRevision(
+  nodeId: string,
+  revisionKey: string | number,
+): Promise<NodeRevisionDetailDto> {
+  return apiFetch<NodeRevisionDetailDto>(API_ROUTES.nodeRevisionById(nodeId, revisionKey));
+}
+
+export async function restoreNodeRevision(
+  nodeId: string,
+  revisionKey: string | number,
+): Promise<NodeDetailDto> {
+  return apiFetch<NodeDetailDto>(API_ROUTES.nodeRevisionRestore(nodeId, revisionKey), {
+    method: "POST",
+  });
+}
+
 // Media
 export async function fetchMediaList(opts?: {
   spaceId?: string | null;
@@ -202,7 +231,7 @@ export async function createMcpToken(input: CreateMcpTokenInput): Promise<Create
   });
 }
 
-export async function revokeMcpToken(tokenId: string): Promise<void> {
+export async function deleteMcpToken(tokenId: string): Promise<void> {
   await apiFetch<unknown>(API_ROUTES.mcpTokenById(tokenId), {
     method: "DELETE",
   });

@@ -26,6 +26,7 @@ import {
 } from "@blocknote/xl-multi-column";
 import {
   type AssetEditorProps,
+  DEFAULT_NODE_APPEARANCE,
   extractCanvasText,
   extractExcalidrawText,
   type NodeDetailDto,
@@ -97,9 +98,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   type BlockTextLike,
-  countWordsAndChars,
   extractBlockPlainText,
-  extractBlocksPlainText,
 } from "./blockMetrics.js";
 import { cloneBlocksForDuplicate } from "./blockSelection.js";
 import {
@@ -115,12 +114,7 @@ import {
   MarkdownCommentsToolbarButton,
   saveCommentDisplayMode,
 } from "./MarkdownBlockComments.js";
-import {
-  DocAppearancePopover,
-  loadDocAppearance,
-  saveDocAppearance,
-  type DocAppearanceSettings,
-} from "./DocAppearancePopover.js";
+import { AddPropertyTrigger, NodePropertiesBar } from "./NodePropertiesBar.js";
 import { createMerakCodeBlockSpec } from "./MerakCodeBlock.js";
 import {
   clearImageBlockUploading,
@@ -962,15 +956,14 @@ export function MarkdownEditor({
   onSave,
   onTitleChange,
   onTitleCommit,
+  onUpdateMeta,
   headerActionsContainer,
   onUploadMedia,
   onCreateChild,
   onOpenNode,
   resolveNode,
 }: AssetEditorProps) {
-  const [docAppearance, setDocAppearance] = useState<DocAppearanceSettings>(() =>
-    loadDocAppearance(),
-  );
+  const docAppearance = node.appearance ?? DEFAULT_NODE_APPEARANCE;
   const [activeHandleBlockId, setActiveHandleBlockId] = useState<string | null>(null);
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false);
   const [embedNodeId, setEmbedNodeId] = useState("");
@@ -1398,25 +1391,6 @@ export function MarkdownEditor({
 
   useGlobalSaveShortcut(Boolean(onSave) && !readOnly, handleSave);
 
-  const handleAppearanceChange = useCallback((next: DocAppearanceSettings) => {
-    setDocAppearance(next);
-    saveDocAppearance(next);
-  }, []);
-
-  const handleCopyPageMarkdown = useCallback(async () => {
-    try {
-      const md = serializeEditorToMerakMarkdown(editor);
-      await navigator.clipboard.writeText(md);
-      toast.success("Copied page Markdown");
-    } catch {
-      toast.error("Failed to copy page Markdown");
-    }
-  }, [editor]);
-
-  const getPageStats = useCallback(() => {
-    return countWordsAndChars(extractBlocksPlainText(editor.document));
-  }, [editor]);
-
   const renderSideMenu = useCallback(
     () => (
       <MerakSideMenu
@@ -1705,22 +1679,14 @@ export function MarkdownEditor({
       >
         {headerActionsContainer
           ? createPortal(
-              <>
-                <MarkdownCommentsToolbarButton
-                  nodeId={node.id}
-                  readOnly={readOnly}
-                  displayMode={commentDisplayMode}
-                  onDisplayModeChange={handleCommentDisplayModeChange}
-                  theme={theme}
-                  onSelectThread={setActiveCommentThreadId}
-                />
-                <DocAppearancePopover
-                  settings={docAppearance}
-                  onChange={handleAppearanceChange}
-                  onCopyPageMarkdown={handleCopyPageMarkdown}
-                  getPageStats={getPageStats}
-                />
-              </>,
+              <MarkdownCommentsToolbarButton
+                nodeId={node.id}
+                readOnly={readOnly}
+                displayMode={commentDisplayMode}
+                onDisplayModeChange={handleCommentDisplayModeChange}
+                theme={theme}
+                onSelectThread={setActiveCommentThreadId}
+              />,
               headerActionsContainer,
             )
           : null}
@@ -1747,6 +1713,18 @@ export function MarkdownEditor({
             data-comment-rail={commentRailActive ? "true" : undefined}
           >
           <div className="merak-page-title-wrap">
+            {!readOnly && onUpdateMeta ? (
+              <div className="merak-page-title-actions">
+                <AddPropertyTrigger
+                  existingKeys={Object.keys(node.properties)}
+                  onAdd={(propName, propVal) =>
+                    onUpdateMeta({
+                      propertiesPatch: { [propName]: propVal },
+                    })
+                  }
+                />
+              </div>
+            ) : null}
             <textarea
               rows={1}
               aria-label="Page title"
@@ -1790,6 +1768,11 @@ export function MarkdownEditor({
                   }
                 }
               }}
+            />
+            <NodePropertiesBar
+              properties={node.properties}
+              readOnly={readOnly}
+              onPatch={(patch) => onUpdateMeta?.({ propertiesPatch: patch })}
             />
           </div>
           <BlockNoteView

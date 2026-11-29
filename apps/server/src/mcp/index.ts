@@ -64,7 +64,7 @@ export function mountMcpRoutes(app: Hono, services: AppServices): void {
       return jsonRpcErrorResponse(
         401,
         -32001,
-        "Unauthorized: MCP token is invalid, expired, or revoked.",
+        "Unauthorized: MCP token is invalid or expired.",
         { "WWW-Authenticate": 'Bearer realm="merak-mcp", error="invalid_token"' },
       );
     }

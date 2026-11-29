@@ -17,11 +17,9 @@ import {
   DialogBackdrop,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogTitle,
   EmptyState,
   Field,
-  FieldDescription,
   FieldLabel,
   Inline,
   Input,
@@ -46,11 +44,12 @@ import {
 import { useMemo, useState, type FormEvent } from "react";
 import {
   createMcpToken,
+  deleteMcpToken,
   fetchMcpTokens,
   fetchSpaces,
-  revokeMcpToken,
   workspaceQueryKeys,
 } from "../api/workspace-api.js";
+import { McpSetupGuide } from "./McpSetupGuide.js";
 
 export interface McpTokensPanelProps {
   spaces?: SpaceDto[];
@@ -67,7 +66,7 @@ const styles = stylex.create({
   },
   header: {
     display: "flex",
-    alignItems: "flex-start",
+    alignItems: "center",
     justifyContent: "space-between",
     gap: space.md,
     flexWrap: "wrap",
@@ -144,9 +143,6 @@ const styles = stylex.create({
       ":hover": colors.bgSubtle,
     },
     transition: "background-color 140ms ease",
-  },
-  tokenRowRevoked: {
-    opacity: 0.65,
   },
   tokenMeta: {
     display: "flex",
@@ -260,7 +256,7 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
     rawToken: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [revokeTarget, setRevokeTarget] = useState<McpTokenDto | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<McpTokenDto | null>(null);
 
   const createMutation = useMutation({
     mutationFn: createMcpToken,
@@ -281,15 +277,15 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
     },
   });
 
-  const revokeMutation = useMutation({
-    mutationFn: revokeMcpToken,
+  const deleteMutation = useMutation({
+    mutationFn: deleteMcpToken,
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.mcpTokens() });
-      toast.success("MCP token revoked");
-      setRevokeTarget(null);
+      toast.success("MCP token deleted");
+      setDeleteTarget(null);
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to revoke token");
+      toast.error(err instanceof Error ? err.message : "Failed to delete token");
     },
   });
 
@@ -344,6 +340,7 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
         </div>
 
         <Button
+          type="button"
           data-variant="solid"
           {...stylex.props(styles.primaryAction)}
           onClick={() => {
@@ -362,17 +359,19 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
             <div {...stylex.props(styles.revealWarning)}>
               <AlertTriangle size={16} />
               <span>
-                Copy "{revealedToken.name}" now — this raw token will only be shown once!
+                Copy &quot;{revealedToken.name}&quot; now — this raw token will only be shown once. Setup commands below are auto-filled until dismissed.
               </span>
             </div>
             <div data-agent-secret="" {...stylex.props(styles.tokenCodeBox)}>
               <span>{revealedToken.rawToken}</span>
               <Inline gap="xs">
-                <Button onClick={() => void handleCopyToken()}>
+                <Button type="button" onClick={() => void handleCopyToken()}>
                   {copied ? <Check size={14} /> : <Copy size={14} />}
                   <span>{copied ? "Copied" : "Copy"}</span>
                 </Button>
-                <Button onClick={() => setRevealedToken(null)}>Dismiss</Button>
+                <Button type="button" onClick={() => setRevealedToken(null)}>
+                  Dismiss
+                </Button>
               </Inline>
             </div>
           </Stack>
@@ -398,7 +397,6 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
         <EmptyState
           icon={<KeyRound size={22} />}
           title="No MCP tokens yet"
-          description="Create a scoped token to connect Claude, Cursor, or custom agents to your Merak spaces."
           action={
             <Button
               data-variant="solid"
@@ -413,7 +411,6 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
       ) : (
         <div {...stylex.props(styles.tokenList)}>
           {tokens.map((token) => {
-            const isRevoked = Boolean(token.revokedAt);
             const scopeLabel =
               token.scopes.spaceIds === "*"
                 ? "All Spaces (*)"
@@ -422,10 +419,7 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
                     .join(", ");
 
             return (
-              <div
-                key={token.id}
-                {...stylex.props(styles.tokenRow, isRevoked && styles.tokenRowRevoked)}
-              >
+              <div key={token.id} {...stylex.props(styles.tokenRow)}>
                 <div {...stylex.props(styles.tokenMeta)}>
                   <Inline gap="sm" wrap>
                     <span {...stylex.props(styles.tokenName)}>{token.name}</span>
@@ -434,37 +428,38 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
                       {token.scopes.permission}
                     </Badge>
                     <Badge tone="neutral">{scopeLabel}</Badge>
-                    {isRevoked ? <Badge tone="danger">Revoked</Badge> : null}
                   </Inline>
                   <div {...stylex.props(styles.tokenDates)}>
                     Created: {formatTimestamp(token.createdAt)} · Last used:{" "}
                     {formatTimestamp(token.lastUsedAt)}
-                    {token.revokedAt ? ` · Revoked: ${formatTimestamp(token.revokedAt)}` : ""}
+                    {token.expiresAt ? ` · Expires: ${formatTimestamp(token.expiresAt)}` : ""}
                   </div>
                 </div>
 
-                {!isRevoked ? (
-                  <Button
-                    data-variant="destructive"
-                    onClick={() => setRevokeTarget(token)}
-                  >
-                    <Trash2 size={14} />
-                    <span>Revoke</span>
-                  </Button>
-                ) : null}
+                <Button
+                  type="button"
+                  data-variant="destructive"
+                  onClick={() => setDeleteTarget(token)}
+                >
+                  <Trash2 size={14} />
+                  <span>Delete</span>
+                </Button>
               </div>
             );
           })}
         </div>
       )}
 
+      <McpSetupGuide
+        rawToken={revealedToken?.rawToken}
+        tokenName={revealedToken?.name}
+        hasTokens={tokens.length > 0}
+      />
+
       <Dialog open={createOpen} onOpenChange={(nextOpen) => setCreateOpen(nextOpen)}>
         <DialogBackdrop />
         <DialogContent {...stylex.props(styles.dialogContent)}>
           <DialogTitle>Create MCP Token</DialogTitle>
-          <DialogDescription>
-            Choose a name, permission level, and space scope for this agent credential.
-          </DialogDescription>
 
           <form onSubmit={handleCreateSubmit} {...stylex.props(styles.form)} noValidate>
             <Stack gap="md">
@@ -492,9 +487,6 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
                   <SegmentedControlItem value="read">Read Only</SegmentedControlItem>
                   <SegmentedControlItem value="write">Read &amp; Write</SegmentedControlItem>
                 </SegmentedControl>
-                <FieldDescription>
-                  Read tokens can browse and search; write tokens can create and edit assets.
-                </FieldDescription>
               </Field>
 
               <Field name="token-scope">
@@ -562,31 +554,32 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
       </Dialog>
 
       <AlertDialog
-        open={revokeTarget !== null}
+        open={deleteTarget !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setRevokeTarget(null);
+          if (!nextOpen) setDeleteTarget(null);
         }}
       >
         <AlertDialogBackdrop />
         <AlertDialogContent>
-          <AlertDialogTitle>Revoke MCP Token?</AlertDialogTitle>
+          <AlertDialogTitle>Delete MCP Token?</AlertDialogTitle>
           <AlertDialogDescription>
-            {revokeTarget
-              ? `Any agent using "${revokeTarget.name}" (${revokeTarget.prefix}…) will immediately lose access.`
-              : "This token will immediately lose access."}
+            {deleteTarget
+              ? `Permanently delete "${deleteTarget.name}" (${deleteTarget.prefix}…)? Any agent using it will immediately lose access.`
+              : "This token will be permanently deleted and immediately lose access."}
           </AlertDialogDescription>
           <Inline justify="end" gap="sm" xstyle={styles.dialogFooter}>
-            <AlertDialogClose disabled={revokeMutation.isPending}>Cancel</AlertDialogClose>
+            <AlertDialogClose disabled={deleteMutation.isPending}>Cancel</AlertDialogClose>
             <Button
+              type="button"
               data-variant="destructive"
-              disabled={revokeMutation.isPending}
+              disabled={deleteMutation.isPending}
               onClick={() => {
-                if (revokeTarget) {
-                  revokeMutation.mutate(revokeTarget.id);
+                if (deleteTarget) {
+                  deleteMutation.mutate(deleteTarget.id);
                 }
               }}
             >
-              {revokeMutation.isPending ? "Revoking..." : "Revoke Token"}
+              {deleteMutation.isPending ? "Deleting..." : "Delete Token"}
             </Button>
           </Inline>
         </AlertDialogContent>

@@ -1,10 +1,18 @@
 import {
   applyTextEdits as applySharedTextEdits,
   type CreateNodeInput,
+  DEFAULT_NODE_APPEARANCE,
   type MoveNodeInput,
+  type NodeActorDto,
+  type NodeAppearance,
+  nodeAppearanceSchema,
   type NodeDetailDto,
+  type NodeProperties,
+  type NodePropertiesPatch,
+  nodePropertiesSchema,
   type NodeRevisionDetailDto,
   type NodeRevisionDto,
+  type NodeSummaryDto,
   type NodeTreeItemDto,
   type PatchDocInput,
   rankAfter,
@@ -24,9 +32,11 @@ import * as schema from "../db/schema.js";
 import {
   BadRequestError,
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   UnprocessableEntityError,
 } from "./errors.js";
+import { decodeRevisionBlob, encodeRevisionBlob } from "./revision-store.js";
 import type {
   ApplyTextEditsInput,
   AuthContext,
@@ -40,7 +50,16 @@ type NodeRow = typeof schema.nodes.$inferSelect;
 type NodeRevisionRow = typeof schema.nodeRevisions.$inferSelect;
 type SpaceRow = typeof schema.spaces.$inferSelect;
 
-function toNodeRevisionDto(row: NodeRevisionRow): NodeRevisionDto {
+const HUMAN_COALESCE_WINDOW_MS = 5 * 60 * 1000;
+
+function toNodeRevisionDto(
+  row: NodeRevisionRow,
+  userNames?: Map<string, string>,
+): NodeRevisionDto {
+  const actorName =
+    row.actorType === "agent" && row.tokenName
+      ? row.tokenName
+      : (userNames?.get(row.actorId) ?? row.actorId);
   return {
     id: row.id,
     nodeId: row.nodeId,
@@ -48,17 +67,26 @@ function toNodeRevisionDto(row: NodeRevisionRow): NodeRevisionDto {
     title: row.title,
     actorType: row.actorType,
     actorId: row.actorId,
+    actorName,
     tokenId: row.tokenId,
     tokenName: row.tokenName,
     summary: row.summary,
+    contentSha256: row.contentSha256,
+    contentBytes: row.contentBytes,
+    editCount: row.editCount,
     createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }
 
-function toNodeRevisionDetailDto(row: NodeRevisionRow): NodeRevisionDetailDto {
+function toNodeRevisionDetailDto(
+  row: NodeRevisionRow,
+  content: string,
+  userNames?: Map<string, string>,
+): NodeRevisionDetailDto {
   return {
-    ...toNodeRevisionDto(row),
-    content: row.content,
+    ...toNodeRevisionDto(row, userNames),
+    content,
   };
 }
 
@@ -70,7 +98,68 @@ function compareLexo(a: { sortOrder: string; id: string }, b: { sortOrder: strin
   return 0;
 }
 
-function toNodeDetailDto(row: NodeRow, hasChildren?: boolean): NodeDetailDto {
+function parseAppearance(raw: string | null | undefined): NodeAppearance {
+  if (!raw || raw === "{}") return { ...DEFAULT_NODE_APPEARANCE };
+  try {
+    const parsed = nodeAppearanceSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : { ...DEFAULT_NODE_APPEARANCE };
+  } catch {
+    return { ...DEFAULT_NODE_APPEARANCE };
+  }
+}
+
+function parseProperties(raw: string | null | undefined): NodeProperties {
+  if (!raw || raw === "{}") return {};
+  try {
+    const parsed = nodePropertiesSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+function applyPropertiesPatch(
+  base: NodeProperties,
+  patch: NodePropertiesPatch,
+): NodeProperties {
+  const next: NodeProperties = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) {
+      delete next[key];
+    } else {
+      next[key] = value;
+    }
+  }
+  return nodePropertiesSchema.parse(next);
+}
+
+function buildCreatedByActor(row: NodeRow, userNames?: Map<string, string>): NodeActorDto {
+  return {
+    id: row.createdBy,
+    name: userNames?.get(row.createdBy) ?? row.createdBy,
+    type: "human",
+  };
+}
+
+function buildUpdatedByActor(row: NodeRow, userNames?: Map<string, string>): NodeActorDto {
+  const actorType = row.updatedActorType === "agent" ? "agent" : "human";
+  const name =
+    actorType === "agent" && row.updatedTokenName
+      ? row.updatedTokenName
+      : (userNames?.get(row.updatedBy) ?? row.updatedBy);
+  return {
+    id: row.updatedBy,
+    name,
+    type: actorType,
+    tokenName: row.updatedTokenName,
+  };
+}
+
+function toNodeSummaryDto(
+  row: NodeRow,
+  userNames?: Map<string, string>,
+  hasChildren?: boolean,
+): NodeSummaryDto {
   return {
     id: row.id,
     spaceId: row.spaceId,
@@ -80,12 +169,27 @@ function toNodeDetailDto(row: NodeRow, hasChildren?: boolean): NodeDetailDto {
     icon: row.icon,
     sortOrder: row.sortOrder,
     version: row.version,
-    updatedAt: row.updatedAt,
-    updatedBy: row.updatedBy,
-    hasChildren,
-    content: row.content,
+    isLocked: row.isLocked,
     createdAt: row.createdAt,
     createdBy: row.createdBy,
+    updatedAt: row.updatedAt,
+    updatedBy: row.updatedBy,
+    createdByActor: buildCreatedByActor(row, userNames),
+    updatedByActor: buildUpdatedByActor(row, userNames),
+    hasChildren,
+  };
+}
+
+function toNodeDetailDto(
+  row: NodeRow,
+  hasChildren?: boolean,
+  userNames?: Map<string, string>,
+): NodeDetailDto {
+  return {
+    ...toNodeSummaryDto(row, userNames, hasChildren),
+    content: row.content,
+    appearance: parseAppearance(row.appearanceJson),
+    properties: parseProperties(row.propertiesJson),
     deletedAt: row.deletedAt,
   };
 }
@@ -113,6 +217,24 @@ export interface NodeServiceDeps {
 export function createNodeService(deps: NodeServiceDeps): NodeService {
   const { db, search, media, realtime, onDocUpdated } = deps;
 
+  async function storeRevisionBlob(content: string) {
+    const encoded = encodeRevisionBlob(content);
+    await db
+      .insert(schema.revisionBlobs)
+      .values({
+        sha256: encoded.sha256,
+        encoding: encoded.encoding,
+        rawBytes: encoded.rawBytes,
+        storedBytes: encoded.storedBytes,
+        data: encoded.data,
+        createdAt: new Date().toISOString(),
+      })
+      .onConflictDoNothing({
+        target: schema.revisionBlobs.sha256,
+      });
+    return encoded;
+  }
+
   async function recordRevision(
     row: NodeRow,
     actor: {
@@ -122,7 +244,51 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       tokenName?: string | null;
     },
     summary?: string | null,
+    opts?: { coalesce?: boolean },
   ): Promise<void> {
+    const blob = await storeRevisionBlob(row.content);
+
+    if (opts?.coalesce && actor.actorType === "human" && summary === "update") {
+      const latestRows = await db
+        .select()
+        .from(schema.nodeRevisions)
+        .where(eq(schema.nodeRevisions.nodeId, row.id))
+        .orderBy(desc(schema.nodeRevisions.version))
+        .limit(1);
+
+      const latest = latestRows[0];
+      if (
+        latest &&
+        latest.actorType === "human" &&
+        latest.actorId === actor.userId &&
+        latest.summary === "update"
+      ) {
+        const latestTime = Date.parse(latest.updatedAt || latest.createdAt);
+        const nowTime = Date.parse(row.updatedAt);
+        if (
+          Number.isFinite(latestTime) &&
+          Number.isFinite(nowTime) &&
+          nowTime - latestTime <= HUMAN_COALESCE_WINDOW_MS
+        ) {
+          if (latest.contentSha256 === blob.sha256 && latest.title === row.title) {
+            return;
+          }
+          await db
+            .update(schema.nodeRevisions)
+            .set({
+              version: row.version,
+              title: row.title,
+              contentSha256: blob.sha256,
+              contentBytes: blob.rawBytes,
+              editCount: latest.editCount + 1,
+              updatedAt: row.updatedAt,
+            })
+            .where(eq(schema.nodeRevisions.id, latest.id));
+          return;
+        }
+      }
+    }
+
     await db
       .insert(schema.nodeRevisions)
       .values({
@@ -130,17 +296,39 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         nodeId: row.id,
         version: row.version,
         title: row.title,
-        content: row.content,
+        contentSha256: blob.sha256,
+        contentBytes: blob.rawBytes,
         actorType: actor.actorType,
         actorId: actor.userId,
         tokenId: actor.tokenId ?? null,
         tokenName: actor.tokenName ?? null,
         summary: summary ?? null,
+        editCount: 1,
         createdAt: row.updatedAt,
+        updatedAt: row.updatedAt,
       })
       .onConflictDoNothing({
         target: [schema.nodeRevisions.nodeId, schema.nodeRevisions.version],
       });
+  }
+
+  async function ensureBaselineRevision(node: NodeRow): Promise<void> {
+    const existing = await db
+      .select({ id: schema.nodeRevisions.id })
+      .from(schema.nodeRevisions)
+      .where(eq(schema.nodeRevisions.nodeId, node.id))
+      .limit(1);
+    if (existing.length > 0) return;
+
+    await recordRevision(
+      node,
+      {
+        actorType: node.updatedActorType === "agent" ? "agent" : "human",
+        userId: node.updatedBy,
+        tokenName: node.updatedTokenName,
+      },
+      "baseline snapshot",
+    );
   }
 
   async function assertSpaceInOrg(
@@ -201,6 +389,50 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     return rows.length > 0;
   }
 
+  async function resolveUserNames(
+    userIds: Iterable<string>,
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set([...userIds].filter((id) => Boolean(id)))];
+    const map = new Map<string, string>();
+    if (unique.length === 0) return map;
+
+    const rows = await db
+      .select({
+        id: schema.user.id,
+        name: schema.user.name,
+        email: schema.user.email,
+      })
+      .from(schema.user)
+      .where(inArray(schema.user.id, unique));
+
+    for (const row of rows) {
+      map.set(row.id, row.name || row.email || row.id);
+    }
+    return map;
+  }
+
+  function assertNodeUnlocked(
+    ctx: AuthContext,
+    node: NodeRow,
+    opts?: { allowHumanUnlockOnly?: boolean },
+  ): void {
+    if (!node.isLocked) return;
+    if (ctx.actorType === "agent") {
+      throw new ForbiddenError(
+        "Node is locked. Ask a workspace member to unlock the page in Merak before editing.",
+        { nodeId: node.id, isLocked: true },
+        "NODE_LOCKED",
+      );
+    }
+    if (!opts?.allowHumanUnlockOnly) {
+      throw new ForbiddenError(
+        "Node is locked. Unlock the page before editing.",
+        { nodeId: node.id, isLocked: true },
+        "NODE_LOCKED",
+      );
+    }
+  }
+
   return {
     async getTree(
       ctx: AuthContext,
@@ -216,20 +448,14 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         )
         .orderBy(asc(schema.nodes.sortOrder), asc(schema.nodes.createdAt));
 
+      const userNames = await resolveUserNames(
+        rows.flatMap((row) => [row.createdBy, row.updatedBy]),
+      );
+
       const itemMap = new Map<string, NodeTreeItemDto>();
       for (const row of rows) {
         itemMap.set(row.id, {
-          id: row.id,
-          spaceId: row.spaceId,
-          parentId: row.parentId,
-          type: row.type,
-          title: row.title,
-          icon: row.icon,
-          sortOrder: row.sortOrder,
-          version: row.version,
-          updatedAt: row.updatedAt,
-          updatedBy: row.updatedBy,
-          hasChildren: false,
+          ...toNodeSummaryDto(row, userNames, false),
           children: [],
         });
       }
@@ -264,8 +490,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     ): Promise<NodeDetailDto | null> {
       const record = await findNodeInOrg(ctx, nodeId);
       if (!record) return null;
-      const childrenExist = await hasActiveChildren(nodeId);
-      return toNodeDetailDto(record.node, childrenExist);
+      const [childrenExist, userNames] = await Promise.all([
+        hasActiveChildren(nodeId),
+        resolveUserNames([record.node.createdBy, record.node.updatedBy]),
+      ]);
+      return toNodeDetailDto(record.node, childrenExist, userNames);
     },
 
     async createNode(
@@ -321,6 +550,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       const id = `nod_${nanoid(16)}`;
       const now = new Date().toISOString();
       const content = input.content ?? "";
+      const appearance = { ...DEFAULT_NODE_APPEARANCE, ...(input.appearance ?? {}) };
+      const properties = input.properties ?? {};
 
       const row: NodeRow = {
         id,
@@ -332,6 +563,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         sortOrder,
         content,
         version: 1,
+        isLocked: false,
+        appearanceJson: JSON.stringify(appearance),
+        propertiesJson: JSON.stringify(properties),
+        updatedActorType: ctx.actorType,
+        updatedTokenName: ctx.tokenName ?? null,
         createdBy: ctx.userId,
         updatedBy: ctx.userId,
         createdAt: now,
@@ -349,6 +585,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         type: row.type,
         title: row.title,
         content: row.content,
+        properties,
       });
 
       await media.syncRefsForNode(row.id, row.content);
@@ -364,7 +601,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorLabel: ctx.tokenName,
       });
 
-      return toNodeDetailDto(row, false);
+      const userNames = await resolveUserNames([row.createdBy, row.updatedBy]);
+      return toNodeDetailDto(row, false, userNames);
     },
 
     async updateNode(
@@ -379,7 +617,32 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
 
       const { node } = record;
+      if (ctx.actorType === "agent" && input.isLocked !== undefined) {
+        throw new ForbiddenError(
+          "Only workspace members can lock or unlock a node",
+          { nodeId: node.id, isLocked: node.isLocked },
+          "NODE_LOCKED",
+        );
+      }
+
+      const hasContentEdit = input.title !== undefined || input.content !== undefined;
+      const hasStrictEdit =
+        hasContentEdit || input.icon !== undefined || input.properties !== undefined;
+      const hasPropertiesPatch =
+        input.propertiesPatch !== undefined &&
+        Object.keys(input.propertiesPatch).length > 0;
+      const hasSemanticEdit = hasStrictEdit || hasPropertiesPatch;
+
+      if (node.isLocked) {
+        if (ctx.actorType === "agent") {
+          assertNodeUnlocked(ctx, node);
+        } else if (input.isLocked !== false && hasSemanticEdit) {
+          assertNodeUnlocked(ctx, node);
+        }
+      }
+
       if (
+        hasStrictEdit &&
         input.expectedVersion !== undefined &&
         node.version !== input.expectedVersion
       ) {
@@ -394,18 +657,37 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         );
       }
 
-      // Ensure pre-revision legacy nodes preserve their baseline before mutating.
-      await recordRevision(
-        node,
-        { actorType: "human", userId: node.updatedBy },
-        "pre-update snapshot",
-      );
+      if (hasContentEdit) {
+        await ensureBaselineRevision(node);
+      }
 
       const nextTitle = input.title ?? node.title;
       const nextIcon = input.icon !== undefined ? input.icon : node.icon;
       const nextContent = input.content !== undefined ? input.content : node.content;
-      const nextVersion = node.version + 1;
+      const nextIsLocked = input.isLocked !== undefined ? input.isLocked : node.isLocked;
+      const nextAppearance =
+        input.appearance !== undefined
+          ? { ...parseAppearance(node.appearanceJson), ...input.appearance }
+          : parseAppearance(node.appearanceJson);
+
+      let nextProperties = parseProperties(node.propertiesJson);
+      if (input.properties !== undefined) {
+        nextProperties = input.properties;
+      }
+      if (hasPropertiesPatch) {
+        nextProperties = applyPropertiesPatch(nextProperties, input.propertiesPatch!);
+      }
+
+      const nextVersion = hasStrictEdit ? node.version + 1 : node.version;
       const now = new Date().toISOString();
+
+      const whereClause = hasStrictEdit
+        ? and(
+            eq(schema.nodes.id, nodeId),
+            eq(schema.nodes.version, node.version),
+            isNull(schema.nodes.deletedAt),
+          )
+        : and(eq(schema.nodes.id, nodeId), isNull(schema.nodes.deletedAt));
 
       const updatedRows = await db
         .update(schema.nodes)
@@ -413,17 +695,20 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           title: nextTitle,
           icon: nextIcon,
           content: nextContent,
+          isLocked: nextIsLocked,
+          appearanceJson: JSON.stringify(nextAppearance),
+          propertiesJson: JSON.stringify(nextProperties),
           version: nextVersion,
-          updatedBy: ctx.userId,
-          updatedAt: now,
+          ...(hasSemanticEdit
+            ? {
+                updatedBy: ctx.userId,
+                updatedAt: now,
+                updatedActorType: ctx.actorType,
+                updatedTokenName: ctx.tokenName ?? null,
+              }
+            : {}),
         })
-        .where(
-          and(
-            eq(schema.nodes.id, nodeId),
-            eq(schema.nodes.version, node.version),
-            isNull(schema.nodes.deletedAt),
-          ),
-        )
+        .where(whereClause)
         .returning();
 
       const updated = updatedRows[0];
@@ -431,16 +716,21 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         throw new ConflictError("Concurrent update conflict");
       }
 
-      await recordRevision(updated, ctx, "update");
+      if (hasContentEdit) {
+        await recordRevision(updated, ctx, "update", { coalesce: true });
+      }
 
-      search.indexNode({
-        id: updated.id,
-        spaceId: updated.spaceId,
-        orgId: ctx.orgId,
-        type: updated.type,
-        title: updated.title,
-        content: updated.content,
-      });
+      if (hasContentEdit || input.properties !== undefined || hasPropertiesPatch) {
+        search.indexNode({
+          id: updated.id,
+          spaceId: updated.spaceId,
+          orgId: ctx.orgId,
+          type: updated.type,
+          title: updated.title,
+          content: updated.content,
+          properties: nextProperties,
+        });
+      }
 
       if (input.content !== undefined) {
         await media.syncRefsForNode(updated.id, updated.content);
@@ -460,8 +750,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorLabel: ctx.tokenName,
       });
 
-      const childrenExist = await hasActiveChildren(updated.id);
-      return toNodeDetailDto(updated, childrenExist);
+      const [childrenExist, userNames] = await Promise.all([
+        hasActiveChildren(updated.id),
+        resolveUserNames([updated.createdBy, updated.updatedBy]),
+      ]);
+      return toNodeDetailDto(updated, childrenExist, userNames);
     },
 
     async patchDoc(
@@ -476,6 +769,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
 
       const { node } = record;
+      assertNodeUnlocked(ctx, node);
       if (
         input.expectedVersion !== undefined &&
         node.version !== input.expectedVersion
@@ -501,11 +795,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         );
       }
 
-      await recordRevision(
-        node,
-        { actorType: "human", userId: node.updatedBy },
-        "pre-patch snapshot",
-      );
+      await ensureBaselineRevision(node);
 
       let nextContent: string;
       if (input.replaceAll) {
@@ -528,6 +818,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           version: nextVersion,
           updatedBy: ctx.userId,
           updatedAt: now,
+          updatedActorType: ctx.actorType,
+          updatedTokenName: ctx.tokenName ?? null,
         })
         .where(
           and(
@@ -552,6 +844,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         type: updated.type,
         title: updated.title,
         content: updated.content,
+        properties: parseProperties(updated.propertiesJson),
       });
 
       await media.syncRefsForNode(updated.id, updated.content);
@@ -570,8 +863,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorLabel: ctx.tokenName,
       });
 
-      const childrenExist = await hasActiveChildren(updated.id);
-      return toNodeDetailDto(updated, childrenExist);
+      const [childrenExist, userNames] = await Promise.all([
+        hasActiveChildren(updated.id),
+        resolveUserNames([updated.createdBy, updated.updatedBy]),
+      ]);
+      return toNodeDetailDto(updated, childrenExist, userNames);
     },
 
     async applyTextEdits(
@@ -586,6 +882,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
 
       const { node } = record;
+      assertNodeUnlocked(ctx, node);
       if (input.allowedTypes && !input.allowedTypes.includes(node.type)) {
         throw new BadRequestError(
           `Node "${nodeId}" has type "${node.type}", expected one of: ${input.allowedTypes.join(", ")}.`,
@@ -622,11 +919,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         }
       }
 
-      await recordRevision(
-        node,
-        { actorType: "human", userId: node.updatedBy },
-        "pre-edit snapshot",
-      );
+      await ensureBaselineRevision(node);
 
       const nextTitle = input.title ?? node.title;
       const nextIcon = input.icon !== undefined ? input.icon : node.icon;
@@ -642,6 +935,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           version: nextVersion,
           updatedBy: ctx.userId,
           updatedAt: now,
+          updatedActorType: ctx.actorType,
+          updatedTokenName: ctx.tokenName ?? null,
         })
         .where(
           and(
@@ -666,6 +961,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         type: updated.type,
         title: updated.title,
         content: updated.content,
+        properties: parseProperties(updated.propertiesJson),
       });
 
       await media.syncRefsForNode(updated.id, updated.content);
@@ -684,8 +980,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorLabel: ctx.tokenName,
       });
 
-      const childrenExist = await hasActiveChildren(updated.id);
-      return toNodeDetailDto(updated, childrenExist);
+      const [childrenExist, userNames] = await Promise.all([
+        hasActiveChildren(updated.id),
+        resolveUserNames([updated.createdBy, updated.updatedBy]),
+      ]);
+      return toNodeDetailDto(updated, childrenExist, userNames);
     },
 
     async moveNode(
@@ -774,7 +1073,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       });
 
       const childrenExist = await hasActiveChildren(updated.id);
-      return toNodeDetailDto(updated, childrenExist);
+      const userNames = await resolveUserNames([updated.createdBy, updated.updatedBy]);
+      return toNodeDetailDto(updated, childrenExist, userNames);
     },
 
     async softDeleteNode(ctx: AuthContext, nodeId: string): Promise<void> {
@@ -785,6 +1085,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
 
       const { node } = record;
+      assertNodeUnlocked(ctx, node);
       const activeNodes = await db
         .select({
           id: schema.nodes.id,
@@ -859,8 +1160,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       const { node } = record;
       if (node.deletedAt === null) {
-        const childrenExist = await hasActiveChildren(node.id);
-        return toNodeDetailDto(node, childrenExist);
+        const [childrenExist, userNames] = await Promise.all([
+          hasActiveChildren(node.id),
+          resolveUserNames([node.createdBy, node.updatedBy]),
+        ]);
+        return toNodeDetailDto(node, childrenExist, userNames);
       }
 
       const deletedTimestamp = node.deletedAt;
@@ -957,6 +1261,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           type: item.type,
           title: item.title,
           content: item.content,
+          properties: parseProperties(item.propertiesJson),
         });
         await media.syncRefsForNode(item.id, item.content);
       }
@@ -972,8 +1277,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorLabel: ctx.tokenName,
       });
 
-      const childrenExist = await hasActiveChildren(restoredRoot.id);
-      return toNodeDetailDto(restoredRoot, childrenExist);
+      const [childrenExist, userNames] = await Promise.all([
+        hasActiveChildren(restoredRoot.id),
+        resolveUserNames([restoredRoot.createdBy, restoredRoot.updatedBy]),
+      ]);
+      return toNodeDetailDto(restoredRoot, childrenExist, userNames);
     },
 
     async listTrash(
@@ -1002,9 +1310,13 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         )
         .orderBy(desc(schema.nodes.deletedAt));
 
-      return rows
-        .filter((r) => canAccessSpace(ctx, r.node.spaceId) && canViewSpace(ctx, r.space))
-        .map((r) => toNodeDetailDto(r.node, false));
+      const visible = rows.filter(
+        (r) => canAccessSpace(ctx, r.node.spaceId) && canViewSpace(ctx, r.space),
+      );
+      const userNames = await resolveUserNames(
+        visible.flatMap((r) => [r.node.createdBy, r.node.updatedBy]),
+      );
+      return visible.map((r) => toNodeDetailDto(r.node, false, userNames));
     },
 
     async listRevisions(
@@ -1025,7 +1337,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         .orderBy(desc(schema.nodeRevisions.version))
         .limit(safeLimit);
 
-      return rows.map(toNodeRevisionDto);
+      const userNames = await resolveUserNames(rows.map((r) => r.actorId));
+      return rows.map((row) => toNodeRevisionDto(row, userNames));
     },
 
     async getRevision(
@@ -1050,12 +1363,27 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
             );
 
       const rows = await db
-        .select()
+        .select({
+          revision: schema.nodeRevisions,
+          encoding: schema.revisionBlobs.encoding,
+          data: schema.revisionBlobs.data,
+        })
         .from(schema.nodeRevisions)
+        .innerJoin(
+          schema.revisionBlobs,
+          eq(schema.nodeRevisions.contentSha256, schema.revisionBlobs.sha256),
+        )
         .where(whereClause)
         .limit(1);
 
-      return rows[0] ? toNodeRevisionDetailDto(rows[0]) : null;
+      const entry = rows[0];
+      if (!entry) return null;
+      const content = decodeRevisionBlob({
+        encoding: entry.encoding,
+        data: entry.data,
+      });
+      const userNames = await resolveUserNames([entry.revision.actorId]);
+      return toNodeRevisionDetailDto(entry.revision, content, userNames);
     },
 
     async restoreRevision(
@@ -1069,17 +1397,15 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         throw new NotFoundError("Node not found");
       }
 
+      const { node } = record;
+      assertNodeUnlocked(ctx, node);
+
       const target = await this.getRevision(ctx, nodeId, revisionIdOrVersion);
       if (!target) {
         throw new NotFoundError("Revision not found");
       }
 
-      const { node } = record;
-      await recordRevision(
-        node,
-        { actorType: "human", userId: node.updatedBy },
-        "pre-restore snapshot",
-      );
+      await ensureBaselineRevision(node);
 
       const nextVersion = node.version + 1;
       const now = new Date().toISOString();
@@ -1091,6 +1417,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           version: nextVersion,
           updatedBy: ctx.userId,
           updatedAt: now,
+          updatedActorType: ctx.actorType,
+          updatedTokenName: ctx.tokenName ?? null,
         })
         .where(
           and(
@@ -1115,6 +1443,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         type: updated.type,
         title: updated.title,
         content: updated.content,
+        properties: parseProperties(updated.propertiesJson),
       });
 
       await media.syncRefsForNode(updated.id, updated.content);
@@ -1133,8 +1462,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorLabel: ctx.tokenName,
       });
 
-      const childrenExist = await hasActiveChildren(updated.id);
-      return toNodeDetailDto(updated, childrenExist);
+      const [childrenExist, userNames] = await Promise.all([
+        hasActiveChildren(updated.id),
+        resolveUserNames([updated.createdBy, updated.updatedBy]),
+      ]);
+      return toNodeDetailDto(updated, childrenExist, userNames);
     },
   };
 }

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
+  blob,
   index,
   integer,
   primaryKey,
@@ -153,6 +154,13 @@ export const nodes = sqliteTable(
     sortOrder: text("sort_order").notNull().default("i"),
     content: text("content").notNull().default(""),
     version: integer("version").notNull().default(1),
+    isLocked: integer("is_locked", { mode: "boolean" }).notNull().default(false),
+    appearanceJson: text("appearance_json").notNull().default("{}"),
+    propertiesJson: text("properties_json").notNull().default("{}"),
+    updatedActorType: text("updated_actor_type", { enum: ["human", "agent"] })
+      .notNull()
+      .default("human"),
+    updatedTokenName: text("updated_token_name"),
     createdBy: text("created_by").notNull(),
     updatedBy: text("updated_by").notNull(),
     createdAt: text("created_at")
@@ -169,6 +177,19 @@ export const nodes = sqliteTable(
   ],
 );
 
+export const revisionBlobs = sqliteTable("revision_blobs", {
+  sha256: text("sha256").primaryKey(),
+  encoding: text("encoding", { enum: ["utf8", "gzip"] })
+    .notNull()
+    .default("utf8"),
+  rawBytes: integer("raw_bytes").notNull(),
+  storedBytes: integer("stored_bytes").notNull(),
+  data: blob("data", { mode: "buffer" }).notNull(),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
 export const nodeRevisions = sqliteTable(
   "node_revisions",
   {
@@ -178,7 +199,10 @@ export const nodeRevisions = sqliteTable(
       .references(() => nodes.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
     title: text("title").notNull(),
-    content: text("content").notNull(),
+    contentSha256: text("content_sha256")
+      .notNull()
+      .references(() => revisionBlobs.sha256),
+    contentBytes: integer("content_bytes").notNull().default(0),
     actorType: text("actor_type", { enum: ["human", "agent"] })
       .notNull()
       .default("human"),
@@ -186,7 +210,11 @@ export const nodeRevisions = sqliteTable(
     tokenId: text("token_id"),
     tokenName: text("token_name"),
     summary: text("summary"),
+    editCount: integer("edit_count").notNull().default(1),
     createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at")
       .notNull()
       .default(sql`(datetime('now'))`),
   },
@@ -245,7 +273,6 @@ export const mcpTokens = sqliteTable("mcp_tokens", {
   scopesJson: text("scopes_json").notNull(),
   lastUsedAt: text("last_used_at"),
   expiresAt: text("expires_at"),
-  revokedAt: text("revoked_at"),
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),

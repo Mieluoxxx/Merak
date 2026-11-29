@@ -88,6 +88,9 @@ function buildHintForError(code: string, details: unknown): string | undefined {
   if (code === "INVALID_LINE_RANGE") {
     return 'Check totalLines via read_node(mode: "meta" | "outline") before calling replace_lines.';
   }
+  if (code === "NODE_LOCKED") {
+    return "This node is locked by a workspace member. Do not retry or change token scopes; ask the user to unlock the page in Merak first.";
+  }
   return undefined;
 }
 
@@ -134,7 +137,7 @@ export function toolError(err: unknown): CallToolResult {
       const details = err.details as { editCode?: string } | undefined;
       code = details?.editCode ?? "UNPROCESSABLE_ENTITY";
     } else if (err instanceof ForbiddenError) {
-      code = "FORBIDDEN_SCOPE";
+      code = err.code && err.code !== "FORBIDDEN" ? err.code : "FORBIDDEN_SCOPE";
     } else if (err instanceof NotFoundError) {
       code = "NOT_FOUND";
     } else if (err instanceof BadRequestError) {

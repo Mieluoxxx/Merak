@@ -25,6 +25,7 @@ import { detectImageDimensions } from "../media/image-dimensions.js";
 import { BadRequestError, NotFoundError } from "./errors.js";
 import type {
   AuthContext,
+  ConsumeUploadTicketResult,
   CreateUploadTicketInput,
   MediaService,
   RealtimeBroadcaster,
@@ -79,6 +80,18 @@ export interface MediaServiceDeps {
   realtime: RealtimeBroadcaster;
 }
 
+export function buildMediaMarkdown(
+  media: Pick<MediaDto, "filename" | "mimeType" | "url">,
+  alt?: string,
+): string {
+  const stem = media.filename.replace(/\.[^.]+$/, "");
+  const rawLabel = alt?.trim() || stem || media.filename;
+  const label = rawLabel.replace(/[\[\]]/g, "\\$&");
+  return media.mimeType.startsWith("image/")
+    ? `![${label}](${media.url})`
+    : `[${label}](${media.url})`;
+}
+
 const DEFAULT_TICKET_MAX_BYTES = 10 * 1024 * 1024;
 const TICKET_TTL_MS = 5 * 60 * 1000;
 
@@ -88,6 +101,8 @@ interface PendingUploadTicket {
   mimeType?: string;
   spaceId: string | null;
   maxBytes: number;
+  alt?: string;
+  ref?: string;
   expiresAtMs: number;
 }
 
@@ -250,6 +265,8 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         mimeType: input.mimeType,
         spaceId,
         maxBytes,
+        alt: input.alt?.trim() || undefined,
+        ref: input.ref?.trim() || undefined,
         expiresAtMs,
       });
 
@@ -263,7 +280,7 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
     async consumeUploadTicket(
       ticket: string,
       payload: { data: Buffer; filename?: string; mimeType?: string },
-    ): Promise<MediaDto> {
+    ): Promise<ConsumeUploadTicketResult> {
       pruneExpiredTickets();
       const entry = uploadTickets.get(ticket);
       if (!entry) {
@@ -281,7 +298,7 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
       // Single-use consumption: delete immediately before writing media.
       uploadTickets.delete(ticket);
 
-      return this.uploadMedia(entry.ctx, {
+      const uploaded = await this.uploadMedia(entry.ctx, {
         spaceId: entry.spaceId,
         filename: payload.filename?.trim() || entry.filename,
         mimeType:
@@ -290,6 +307,13 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
             : entry.mimeType || payload.mimeType || "application/octet-stream",
         data: payload.data,
       });
+
+      return {
+        ...uploaded,
+        mediaId: uploaded.id,
+        markdown: buildMediaMarkdown(uploaded, entry.alt),
+        ...(entry.ref ? { ref: entry.ref } : {}),
+      };
     },
 
     async listMedia(
@@ -341,6 +365,26 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         requireSpaceAccess(ctx, row.spaceId);
       }
       return toMediaDto(row);
+    },
+
+    async findExistingMediaIds(
+      ctx: AuthContext,
+      mediaIds: string[],
+    ): Promise<string[]> {
+      const uniqueIds = [...new Set(mediaIds.map((id) => id.trim()).filter(Boolean))];
+      if (uniqueIds.length === 0) return [];
+      const rows = await db
+        .select({ id: schema.media.id, spaceId: schema.media.spaceId })
+        .from(schema.media)
+        .where(
+          and(
+            eq(schema.media.orgId, ctx.orgId),
+            inArray(schema.media.id, uniqueIds),
+          ),
+        );
+      return rows
+        .filter((row) => row.spaceId === null || canAccessSpace(ctx, row.spaceId))
+        .map((row) => row.id);
     },
 
     async readMediaStream(

@@ -19,9 +19,27 @@ export function buildAuthoringGuide(topic: AuthoringTopic = "all"): Record<strin
         imageWithAttrs: '![caption](/api/media/<id>){width=640 align=center} (align: left|center|right)',
         equationBlock: "$$\nE = mc^2\n$$",
       },
+      properties: {
+        types: ["text", "select", "multi_select", "date", "url", "checkbox"],
+        example: {
+          status: { type: "select", value: "active" },
+          tags: { type: "multi_select", value: ["agent", "rl"] },
+          summary: { type: "text", value: "One-line takeaway" },
+          published: { type: "date", value: "2026-11-29" },
+          source: { type: "url", value: "https://example.com" },
+          reviewed: { type: "checkbox", value: true },
+        },
+        howToSet:
+          'Pass `properties` when creating via `create_nodes`, or update anytime via `manage_node(action: "set_properties", propertiesPatch: {...})` (pass null for a key to remove it). Indexed by search_workspace.',
+        frontmatterRule:
+          "Never leave Obsidian/YAML frontmatter (`--- ... ---`) at the top of Markdown content; map tags/status/category/date/source into structured `properties` before writing.",
+      },
+      locking:
+        'Nodes marked `[locked]` in get_workspace or `isLocked: true` cannot be modified by agents. Edits return `NODE_LOCKED` — ask a workspace member to unlock the page in Merak instead of retrying.',
       editingTips: [
         "Use read_node(mode: 'outline') then read_node(mode: 'slice') instead of reading huge docs whole.",
         "Prefer edit_doc with replace_section, replace_lines, or insert_block instead of hand-formatting directives.",
+        "Use create_upload_ticket(files: [...]) to upload batches of local images via curl; the upload response includes ready-to-embed `markdown`.",
         "Always pass expectedVersion to avoid overwriting concurrent human edits.",
       ],
     };

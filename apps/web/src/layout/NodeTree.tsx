@@ -58,7 +58,7 @@ import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Blocks,
-  ChevronRight,
+  ChevronDown,
   FileText,
   Folder,
   FolderOpen,
@@ -215,15 +215,13 @@ const styles = stylex.create({
     flexShrink: 0,
     color: colors.textSubtle,
     cursor: "pointer",
+    transition: "rotate 150ms ease",
   },
   indicatorSpacer: {
     display: "inline-block",
     width: "18px",
     height: "18px",
     flexShrink: 0,
-  },
-  chevronExpanded: {
-    transform: "rotate(90deg)",
   },
   label: {
     display: "flex",
@@ -417,10 +415,7 @@ function SortableTreeBranch({
 
         {isBranch ? (
           <TreeItemIndicator {...stylex.props(styles.indicator)}>
-            <ChevronRight
-              size={13}
-              {...stylex.props(isExpanded && styles.chevronExpanded)}
-            />
+            <ChevronDown size={13} />
           </TreeItemIndicator>
         ) : (
           <span {...stylex.props(styles.indicatorSpacer)} />

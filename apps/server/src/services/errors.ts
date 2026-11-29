@@ -31,8 +31,8 @@ export class UnauthorizedError extends HttpError {
 }
 
 export class ForbiddenError extends HttpError {
-  constructor(message = "Forbidden", details?: unknown) {
-    super(403, message, { code: "FORBIDDEN", details });
+  constructor(message = "Forbidden", details?: unknown, code = "FORBIDDEN") {
+    super(403, message, { code, details });
   }
 }
 

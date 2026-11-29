@@ -1,4 +1,9 @@
-import type { NodeDetailDto, NodeSummaryDto, NodeTreeItemDto } from "@merak/shared";
+import {
+  extractMediaIdsFromContent,
+  type NodeDetailDto,
+  type NodeSummaryDto,
+  type NodeTreeItemDto,
+} from "@merak/shared";
 import type { AppServices, AuthContext } from "../../services/types.js";
 import { McpNotFoundError, McpValidationError } from "../errors.js";
 import { assertSpaceAccess } from "../scopes.js";
@@ -19,7 +24,9 @@ export function toNodeReceiptSummary(
     type: node.type,
     title: node.title,
     version: node.version,
+    isLocked: node.isLocked,
     updatedAt: node.updatedAt,
+    ...(node.updatedByActor ? { updatedByActor: node.updatedByActor } : {}),
     previewUrl: `/spaces/${node.spaceId}/nodes/${node.id}`,
     ...extra,
   };
@@ -85,6 +92,81 @@ export function detectExcalidrawWarnings(files: Record<string, unknown>): string
     );
   }
   return warnings;
+}
+
+const LEADING_FRONTMATTER_REGEX = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const WIKI_EMBED_REGEX = /!\[\[[^\]]+\]\]/g;
+const SINGLE_LINE_DISPLAY_MATH_REGEX = /(?<!\\)\$\$[^$\n]*\S[^$\n]*\$\$/;
+
+function stripMarkdownCode(markdown: string): string {
+  // Strip fenced blocks (``` or ~~~) and inline code spans before scanning Markdown syntax.
+  return markdown
+    .replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, "$1")
+    .replace(/`+[^`\n]*`+/g, "");
+}
+
+export function detectMarkdownWarnings(
+  markdown: string,
+  opts?: { missingMediaIds?: string[] },
+): string[] {
+  const warnings: string[] = [];
+  if (LEADING_FRONTMATTER_REGEX.test(markdown)) {
+    warnings.push(
+      'Detected leading YAML frontmatter ("--- ... ---"). Store document metadata in structured node `properties` (via create_nodes or manage_node(action: "set_properties")) rather than keeping YAML frontmatter in the Markdown body.',
+    );
+  }
+
+  const proseOnly = stripMarkdownCode(markdown);
+  const wikiEmbeds = proseOnly.match(WIKI_EMBED_REGEX);
+  if (wikiEmbeds && wikiEmbeds.length > 0) {
+    warnings.push(
+      `Detected ${wikiEmbeds.length} Obsidian wiki embed(s) (![[...]]). Upload assets via create_upload_ticket/upload_media and replace them with ![alt](/api/media/<id>).`,
+    );
+  }
+
+  const normalizedLines = proseOnly.replace(/\r\n/g, "\n").split("\n");
+  let singleLineMathCount = 0;
+  for (const line of normalizedLines) {
+    if (SINGLE_LINE_DISPLAY_MATH_REGEX.test(line)) {
+      singleLineMathCount++;
+    }
+  }
+  if (singleLineMathCount > 0) {
+    warnings.push(
+      `Detected ${singleLineMathCount} single-line $$...$$ equation block(s). Write display math across separate lines ("$$\\n...\\n$$") for reliable KaTeX rendering.`,
+    );
+  }
+
+  if (opts?.missingMediaIds && opts.missingMediaIds.length > 0) {
+    warnings.push(
+      `Referenced media ID(s) not found or inaccessible in workspace: ${opts.missingMediaIds.join(", ")}.`,
+    );
+  }
+
+  return warnings;
+}
+
+export async function inspectMarkdownContent(
+  services: AppServices,
+  ctx: AuthContext,
+  content: string,
+): Promise<{ contentChars: number; linkedMediaIds: string[]; warnings: string[] }> {
+  const candidateIds = extractMediaIdsFromContent(content);
+  let linkedMediaIds: string[] = [];
+  let missingMediaIds: string[] = [];
+
+  if (candidateIds.length > 0) {
+    const existingSet = new Set(await services.media.findExistingMediaIds(ctx, candidateIds));
+    linkedMediaIds = candidateIds.filter((id) => existingSet.has(id));
+    missingMediaIds = candidateIds.filter((id) => !existingSet.has(id));
+  }
+
+  const warnings = detectMarkdownWarnings(content, { missingMediaIds });
+  return {
+    contentChars: content.length,
+    linkedMediaIds,
+    warnings,
+  };
 }
 
 export async function verifyParentNode(

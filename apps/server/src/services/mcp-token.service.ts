@@ -17,6 +17,12 @@ function hashRawToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
+function isExpired(expiresAt: string | null, nowMs = Date.now()): boolean {
+  if (expiresAt === null) return false;
+  const expMs = Date.parse(expiresAt);
+  return Number.isNaN(expMs) || expMs <= nowMs;
+}
+
 function toMcpTokenDto(row: McpTokenRow): McpTokenDto {
   const scopes = mcpTokenScopeSchema.parse(JSON.parse(row.scopesJson));
   return {
@@ -28,7 +34,6 @@ function toMcpTokenDto(row: McpTokenRow): McpTokenDto {
     scopes,
     lastUsedAt: row.lastUsedAt,
     expiresAt: row.expiresAt,
-    revokedAt: row.revokedAt,
     createdAt: row.createdAt,
   };
 }
@@ -46,7 +51,29 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         .where(eq(schema.mcpTokens.orgId, ctx.orgId))
         .orderBy(desc(schema.mcpTokens.createdAt));
 
-      return rows.map(toMcpTokenDto);
+      const nowMs = Date.now();
+      const expiredIds: string[] = [];
+      const activeRows: McpTokenRow[] = [];
+      for (const row of rows) {
+        if (isExpired(row.expiresAt, nowMs)) {
+          expiredIds.push(row.id);
+        } else {
+          activeRows.push(row);
+        }
+      }
+
+      if (expiredIds.length > 0) {
+        await db
+          .delete(schema.mcpTokens)
+          .where(
+            and(
+              eq(schema.mcpTokens.orgId, ctx.orgId),
+              inArray(schema.mcpTokens.id, expiredIds),
+            ),
+          );
+      }
+
+      return activeRows.map(toMcpTokenDto);
     },
 
     async createToken(
@@ -89,7 +116,6 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         scopesJson: JSON.stringify(input.scopes),
         lastUsedAt: null,
         expiresAt: input.expiresAt ?? null,
-        revokedAt: null,
         createdAt: now,
       };
 
@@ -101,9 +127,9 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
       };
     },
 
-    async revokeToken(ctx: AuthContext, tokenId: string): Promise<void> {
+    async deleteToken(ctx: AuthContext, tokenId: string): Promise<void> {
       if (ctx.authType === "mcp-token") {
-        throw new ForbiddenError("MCP tokens cannot revoke tokens");
+        throw new ForbiddenError("MCP tokens cannot delete tokens");
       }
 
       const rows = await db
@@ -122,8 +148,7 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
       }
 
       await db
-        .update(schema.mcpTokens)
-        .set({ revokedAt: new Date().toISOString() })
+        .delete(schema.mcpTokens)
         .where(
           and(
             eq(schema.mcpTokens.id, tokenId),
@@ -146,12 +171,9 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
 
       const row = rows[0];
       if (!row) return null;
-      if (row.revokedAt !== null) return null;
-      if (row.expiresAt !== null) {
-        const expMs = Date.parse(row.expiresAt);
-        if (Number.isNaN(expMs) || expMs <= Date.now()) {
-          return null;
-        }
+      if (isExpired(row.expiresAt)) {
+        await db.delete(schema.mcpTokens).where(eq(schema.mcpTokens.id, row.id));
+        return null;
       }
 
       const memberships = await db

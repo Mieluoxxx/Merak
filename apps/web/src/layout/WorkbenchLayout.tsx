@@ -130,6 +130,7 @@ const styles = stylex.create({
     flex: "1 1 auto",
     minHeight: 0,
     overflowY: "auto",
+    scrollbarGutter: "stable",
     paddingBlock: space.lg,
     paddingInline: space.xl,
     display: "flex",

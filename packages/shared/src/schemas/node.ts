@@ -3,6 +3,64 @@ import { z } from "zod";
 export const nodeTypeSchema = z.enum(["doc", "excalidraw", "html", "canvas", "folder"]);
 export type NodeType = z.infer<typeof nodeTypeSchema>;
 
+export const docFontStyleSchema = z.enum(["sans", "serif", "mono"]);
+export type DocFontStyle = z.infer<typeof docFontStyleSchema>;
+
+export const nodeAppearanceSchema = z.object({
+  fontStyle: docFontStyleSchema.default("sans"),
+  smallText: z.boolean().default(false),
+  fullWidth: z.boolean().default(false),
+});
+export type NodeAppearance = z.infer<typeof nodeAppearanceSchema>;
+
+export const DEFAULT_NODE_APPEARANCE: NodeAppearance = {
+  fontStyle: "sans",
+  smallText: false,
+  fullWidth: false,
+};
+
+export const nodePropertyTypeSchema = z.enum([
+  "text",
+  "select",
+  "multi_select",
+  "date",
+  "url",
+  "checkbox",
+]);
+export type NodePropertyType = z.infer<typeof nodePropertyTypeSchema>;
+
+export const nodePropertyValueSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), value: z.string().max(1000) }),
+  z.object({ type: z.literal("select"), value: z.string().trim().max(100).nullable() }),
+  z.object({
+    type: z.literal("multi_select"),
+    value: z.array(z.string().trim().min(1).max(64)).max(30),
+  }),
+  z.object({ type: z.literal("date"), value: z.string().trim().max(64).nullable() }),
+  z.object({ type: z.literal("url"), value: z.string().trim().max(2048).nullable() }),
+  z.object({ type: z.literal("checkbox"), value: z.boolean() }),
+]);
+export type NodePropertyValue = z.infer<typeof nodePropertyValueSchema>;
+
+export const nodePropertiesSchema = z
+  .record(z.string().trim().min(1).max(64), nodePropertyValueSchema)
+  .refine((obj) => Object.keys(obj).length <= 40, "At most 40 properties per node");
+export type NodeProperties = z.infer<typeof nodePropertiesSchema>;
+
+export const nodePropertiesPatchSchema = z.record(
+  z.string().trim().min(1).max(64),
+  nodePropertyValueSchema.nullable(),
+);
+export type NodePropertiesPatch = z.infer<typeof nodePropertiesPatchSchema>;
+
+export const nodeActorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  type: z.enum(["human", "agent"]),
+  tokenName: z.string().nullable().optional(),
+});
+export type NodeActorDto = z.infer<typeof nodeActorSchema>;
+
 export const nodeSummaryDtoSchema = z.object({
   id: z.string(),
   spaceId: z.string(),
@@ -12,16 +70,21 @@ export const nodeSummaryDtoSchema = z.object({
   icon: z.string().nullable(),
   sortOrder: z.string(),
   version: z.number().int().positive(),
+  isLocked: z.boolean(),
+  createdAt: z.string(),
+  createdBy: z.string(),
   updatedAt: z.string(),
   updatedBy: z.string(),
+  createdByActor: nodeActorSchema.optional(),
+  updatedByActor: nodeActorSchema.optional(),
   hasChildren: z.boolean().optional(),
 });
 export type NodeSummaryDto = z.infer<typeof nodeSummaryDtoSchema>;
 
 export const nodeDetailDtoSchema = nodeSummaryDtoSchema.extend({
   content: z.string(),
-  createdAt: z.string(),
-  createdBy: z.string(),
+  appearance: nodeAppearanceSchema,
+  properties: nodePropertiesSchema,
   deletedAt: z.string().nullable(),
 });
 export type NodeDetailDto = z.infer<typeof nodeDetailDtoSchema>;
@@ -43,6 +106,8 @@ export const createNodeInputSchema = z.object({
   icon: z.string().trim().max(64).nullable().optional(),
   content: z.string().optional(),
   sortOrder: z.string().min(1).max(128).optional(),
+  appearance: nodeAppearanceSchema.partial().optional(),
+  properties: nodePropertiesSchema.optional(),
 });
 export type CreateNodeInput = z.infer<typeof createNodeInputSchema>;
 
@@ -50,6 +115,10 @@ export const updateNodeInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   icon: z.string().trim().max(64).nullable().optional(),
   content: z.string().optional(),
+  isLocked: z.boolean().optional(),
+  appearance: nodeAppearanceSchema.partial().optional(),
+  properties: nodePropertiesSchema.optional(),
+  propertiesPatch: nodePropertiesPatchSchema.optional(),
   expectedVersion: z.number().int().positive().optional(),
 });
 export type UpdateNodeInput = z.infer<typeof updateNodeInputSchema>;
@@ -88,10 +157,15 @@ export const nodeRevisionDtoSchema = z.object({
   title: z.string(),
   actorType: z.enum(["human", "agent"]),
   actorId: z.string(),
+  actorName: z.string().optional(),
   tokenId: z.string().nullable(),
   tokenName: z.string().nullable(),
   summary: z.string().nullable(),
+  contentSha256: z.string().optional(),
+  contentBytes: z.number().int().nonnegative().optional(),
+  editCount: z.number().int().positive().optional(),
   createdAt: z.string(),
+  updatedAt: z.string().optional(),
 });
 export type NodeRevisionDto = z.infer<typeof nodeRevisionDtoSchema>;
 

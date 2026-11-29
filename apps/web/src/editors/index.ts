@@ -3,6 +3,9 @@ export { MarkdownEditor } from "./MarkdownEditor.js";
 export { ExcalidrawEditor } from "./ExcalidrawEditor.js";
 export { HtmlArtifactEditor } from "./HtmlArtifactEditor.js";
 export { CanvasEditor } from "./CanvasEditor.js";
+export { NodeHistoryDrawer } from "./NodeHistoryDrawer.js";
+export { NodeMenuPopover } from "./NodeMenuPopover.js";
+export { AddPropertyTrigger, NodePropertiesBar } from "./NodePropertiesBar.js";
 
 export {
   clampEmbedHeight,

@@ -11,6 +11,7 @@ import type {
   MediaWithRefsDto,
   MoveNodeInput,
   NodeDetailDto,
+  NodeProperties,
   NodeRevisionDetailDto,
   NodeRevisionDto,
   NodeTreeItemDto,
@@ -98,6 +99,8 @@ export interface CreateUploadTicketInput {
   mimeType?: string;
   spaceId?: string | null;
   maxBytes?: number;
+  alt?: string;
+  ref?: string;
 }
 
 export interface UploadTicketResult {
@@ -106,16 +109,23 @@ export interface UploadTicketResult {
   maxBytes: number;
 }
 
+export interface ConsumeUploadTicketResult extends MediaDto {
+  mediaId: string;
+  markdown: string;
+  ref?: string;
+}
+
 export interface MediaService {
   uploadMedia(ctx: AuthContext, input: UploadMediaInput): Promise<MediaDto>;
   createUploadTicket(ctx: AuthContext, input: CreateUploadTicketInput): Promise<UploadTicketResult>;
   consumeUploadTicket(
     ticket: string,
     payload: { data: Buffer; filename?: string; mimeType?: string },
-  ): Promise<MediaDto>;
+  ): Promise<ConsumeUploadTicketResult>;
   listMedia(ctx: AuthContext, spaceId?: string | null): Promise<MediaWithRefsDto[]>;
   listOrphans(ctx: AuthContext): Promise<MediaWithRefsDto[]>;
   getMediaMeta(ctx: AuthContext, mediaId: string): Promise<MediaDto | null>;
+  findExistingMediaIds(ctx: AuthContext, mediaIds: string[]): Promise<string[]>;
   readMediaStream(ctx: AuthContext, mediaId: string): Promise<{ meta: MediaDto; data: Buffer } | null>;
   deleteMedia(ctx: AuthContext, mediaId: string): Promise<void>;
   syncRefsForNode(nodeId: string, content: string): Promise<void>;
@@ -134,6 +144,7 @@ export interface SearchService {
     type: string;
     title: string;
     content: string;
+    properties?: NodeProperties;
   }): void;
   removeNode(nodeId: string): void;
 }
@@ -144,7 +155,7 @@ export interface McpTokenService {
     ctx: AuthContext,
     input: CreateMcpTokenInput,
   ): Promise<{ token: McpTokenDto; rawToken: string }>;
-  revokeToken(ctx: AuthContext, tokenId: string): Promise<void>;
+  deleteToken(ctx: AuthContext, tokenId: string): Promise<void>;
   verifyRawToken(rawToken: string): Promise<AuthContext | null>;
 }
 

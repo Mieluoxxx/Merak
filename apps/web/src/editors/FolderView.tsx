@@ -8,13 +8,15 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  Lock,
   Network,
   PenTool,
   Plus,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { fetchSpaceTree, workspaceQueryKeys } from "../features/api/workspace-api.js";
-import { NODE_TYPE_META } from "./shared.js";
+import { AddPropertyTrigger, NodePropertiesBar } from "./NodePropertiesBar.js";
+import { formatRelativeTimestamp, NODE_TYPE_META } from "./shared.js";
 
 const styles = stylex.create({
   root: {
@@ -168,6 +170,7 @@ function renderItemIcon(type: NodeType) {
 export function FolderView({
   node,
   readOnly = false,
+  onUpdateMeta,
   onCreateChild,
   onOpenNode,
 }: AssetEditorProps) {
@@ -215,6 +218,16 @@ export function FolderView({
           <span {...stylex.props(styles.countText)}>
             {children.length} {children.length === 1 ? "item" : "items"}
           </span>
+          {!readOnly && onUpdateMeta ? (
+            <AddPropertyTrigger
+              existingKeys={Object.keys(node.properties)}
+              onAdd={(propName, propVal) =>
+                onUpdateMeta({
+                  propertiesPatch: { [propName]: propVal },
+                })
+              }
+            />
+          ) : null}
         </Inline>
 
         {!readOnly ? (
@@ -263,6 +276,12 @@ export function FolderView({
         ) : null}
       </div>
 
+      <NodePropertiesBar
+        properties={node.properties}
+        readOnly={readOnly}
+        onPatch={(patch) => onUpdateMeta?.({ propertiesPatch: patch })}
+      />
+
       {treeQuery.isLoading ? (
         <div {...stylex.props(styles.loadingBox)}>Loading folder contents...</div>
       ) : children.length === 0 ? (
@@ -298,8 +317,8 @@ export function FolderView({
             const meta = NODE_TYPE_META[child.type];
             const subtitle =
               child.type === "folder"
-                ? `${child.children.length} ${child.children.length === 1 ? "item" : "items"}`
-                : meta.shortLabel;
+                ? `${child.children.length} ${child.children.length === 1 ? "item" : "items"} · ${formatRelativeTimestamp(child.updatedAt)}`
+                : `${meta.shortLabel} · ${formatRelativeTimestamp(child.updatedAt)}`;
             return (
               <button
                 key={child.id}
@@ -311,7 +330,16 @@ export function FolderView({
                   {renderItemIcon(child.type)}
                 </span>
                 <span {...stylex.props(styles.cardBody)}>
-                  <span {...stylex.props(styles.cardTitle)}>{child.title}</span>
+                  <span {...stylex.props(styles.cardTitle)}>
+                    {child.title}
+                    {child.isLocked ? (
+                      <Lock
+                        size={11}
+                        aria-label="Locked"
+                        style={{ marginLeft: "6px", verticalAlign: "-1px", opacity: 0.65 }}
+                      />
+                    ) : null}
+                  </span>
                   <span {...stylex.props(styles.cardMeta)}>{subtitle}</span>
                 </span>
               </button>

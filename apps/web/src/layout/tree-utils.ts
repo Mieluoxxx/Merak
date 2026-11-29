@@ -49,18 +49,10 @@ export function buildNodeTree(items: readonly NodeTreeInput[]): NodeTreeItemDto[
   const collect = (list: readonly NodeTreeInput[]) => {
     for (const item of list) {
       if (!flatMap.has(item.id)) {
+        const { children: _ignored, ...rest } = item;
         flatMap.set(item.id, {
-          id: item.id,
-          spaceId: item.spaceId,
+          ...rest,
           parentId: item.parentId ?? null,
-          type: item.type,
-          title: item.title,
-          icon: item.icon,
-          sortOrder: item.sortOrder,
-          version: item.version,
-          updatedAt: item.updatedAt,
-          updatedBy: item.updatedBy,
-          hasChildren: item.hasChildren,
           children: [],
         });
       }

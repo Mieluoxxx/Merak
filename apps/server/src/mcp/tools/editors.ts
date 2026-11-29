@@ -38,6 +38,7 @@ import {
 import {
   detectExcalidrawWarnings,
   detectHtmlWarnings,
+  inspectMarkdownContent,
   parseJsonDocument,
   toNodeReceiptSummary,
   upsertTypedNode,
@@ -314,11 +315,16 @@ export function registerEditorTools(
             summary: summary ?? `edit_doc (${edits.length} ops)`,
           });
 
+          const diagnostics = await inspectMarkdownContent(services, ctx, updated.content);
           const receipt = toNodeReceiptSummary(updated, {
             appliedEdits: edits.length,
             totalChars: updated.content.length,
             totalLines:
               updated.content === "" ? 0 : updated.content.replace(/\r\n/g, "\n").split("\n").length,
+            ...(diagnostics.linkedMediaIds.length > 0
+              ? { linkedMediaIds: diagnostics.linkedMediaIds }
+              : {}),
+            ...(diagnostics.warnings.length > 0 ? { warnings: diagnostics.warnings } : {}),
           });
           return new ToolReceipt(receipt, receipt);
         }),

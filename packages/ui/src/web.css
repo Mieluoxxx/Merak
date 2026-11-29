@@ -180,6 +180,18 @@
   [data-slot="separator"] {
     background: var(--ui-border);
   }
+
+  pre code {
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: inherit;
+  }
+
+  /* Hide exiting tab panels immediately when no exit animation is defined so old and new panels do not stack in flex flow. */
+  [data-slot="tabs-panel"][data-ending-style] {
+    display: none;
+  }
 }
 
 :is([data-slot="menu-content"], [data-slot="popover-content"]) {

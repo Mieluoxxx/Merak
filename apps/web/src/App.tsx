@@ -1,5 +1,12 @@
-import type { NodeDetailDto, NodeType } from "@merak/shared";
+import type {
+  NodeAppearance,
+  NodeDetailDto,
+  NodeProperties,
+  NodePropertiesPatch,
+  NodeType,
+} from "@merak/shared";
 import {
+  Badge,
   Button,
   EmptyState,
   Inline,
@@ -11,7 +18,7 @@ import {
 import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Blocks, FileText, Folder, Network, PenTool, Sparkles } from "lucide-react";
+import { Blocks, FileText, Folder, Lock, Network, PenTool, Sparkles } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -20,7 +27,11 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { AssetEditorRouter } from "./editors/index.js";
+import {
+  AssetEditorRouter,
+  NodeHistoryDrawer,
+  NodeMenuPopover,
+} from "./editors/index.js";
 import { type WorkbenchView } from "./features/agent/bridge.js";
 import {
   createNodeSaveQueue,
@@ -149,6 +160,7 @@ export function App() {
   const [isDirty, setIsDirty] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [editorHeaderSlot, setEditorHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const contentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -239,6 +251,7 @@ export function App() {
 
   // Sync draft state when switching nodes or when a background reload updates a clean node.
   useEffect(() => {
+    setHistoryOpen(false);
     if (contentTimerRef.current) {
       clearTimeout(contentTimerRef.current);
       contentTimerRef.current = null;
@@ -310,7 +323,7 @@ export function App() {
   const handleContentChange = useCallback(
     (nextContent: string) => {
       const target = activeNodeRef.current;
-      if (!target) return;
+      if (!target || target.isLocked) return;
       const nodeId = target.id;
 
       setDraft((prev) => ({
@@ -349,7 +362,7 @@ export function App() {
   const handleImmediateSave = useCallback(
     async (nextContent: string) => {
       const target = activeNodeRef.current;
-      if (!target) return;
+      if (!target || target.isLocked) return;
       const nodeId = target.id;
       if (contentTimerRef.current) {
         clearTimeout(contentTimerRef.current);
@@ -378,7 +391,7 @@ export function App() {
   const handleTitleChange = useCallback(
     (nextTitle: string) => {
       const target = activeNodeRef.current;
-      if (!target) return;
+      if (!target || target.isLocked) return;
       const nodeId = target.id;
 
       setDraft((prev) => ({
@@ -442,7 +455,7 @@ export function App() {
       titleTimerRef.current = null;
     }
     const target = activeNodeRef.current;
-    if (!target) return;
+    if (!target || target.isLocked) return;
     const nodeId = target.id;
     const currentDraftTitle =
       draftRef.current?.nodeId === nodeId ? draftRef.current.title : target.title;
@@ -533,6 +546,65 @@ export function App() {
     },
   });
 
+  const handleUpdateMeta = useCallback(
+    async (patch: {
+      isLocked?: boolean;
+      appearance?: Partial<NodeAppearance>;
+      properties?: NodeProperties;
+      propertiesPatch?: NodePropertiesPatch;
+    }) => {
+      const target = activeNodeRef.current;
+      if (!target) return;
+      try {
+        if (patch.isLocked === true || patch.properties !== undefined) {
+          flushPendingSave();
+          await saveQueue.flush(target.id);
+        }
+        const latest = activeNodeRef.current ?? target;
+        const updated = await updateNode(latest.id, {
+          ...patch,
+          ...(patch.properties !== undefined ? { expectedVersion: latest.version } : {}),
+        });
+        queryClient.setQueryData(workspaceQueryKeys.node(updated.id), updated);
+        if (activeNodeRef.current?.id === updated.id) {
+          activeNodeRef.current = updated;
+        }
+        if (patch.isLocked !== undefined) {
+          void queryClient.invalidateQueries({
+            queryKey: workspaceQueryKeys.tree(updated.spaceId),
+          });
+          toast.success(updated.isLocked ? "Page locked" : "Page unlocked");
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to update page metadata");
+      }
+    },
+    [flushPendingSave, queryClient, saveQueue],
+  );
+
+  const handleRevisionRestored = useCallback(
+    (updated: NodeDetailDto) => {
+      if (contentTimerRef.current) {
+        clearTimeout(contentTimerRef.current);
+        contentTimerRef.current = null;
+      }
+      if (titleTimerRef.current) {
+        clearTimeout(titleTimerRef.current);
+        titleTimerRef.current = null;
+      }
+      stagedPatchRef.current.delete(updated.id);
+      queryClient.setQueryData(workspaceQueryKeys.node(updated.id), updated);
+      activeNodeRef.current = updated;
+      setDraft({ nodeId: updated.id, content: updated.content, title: updated.title });
+      setIsDirty(false);
+      setSaveStatus("saved");
+      void queryClient.invalidateQueries({
+        queryKey: workspaceQueryKeys.tree(updated.spaceId),
+      });
+    },
+    [queryClient],
+  );
+
   const handleReloadRemoteNode = useCallback(
     async (nodeId: string) => {
       if (contentTimerRef.current) {
@@ -596,10 +668,13 @@ export function App() {
     );
   }
 
+  const isNodeLocked = Boolean(activeNode?.isLocked);
+
   const headerTitle =
     activeView === "workspace" && activeNode ? (
       <Input
         aria-label="Document title"
+        readOnly={isNodeLocked}
         value={effectiveDraftTitle}
         onValueChange={handleTitleChange}
         onBlur={() => void handleTitleCommit()}
@@ -611,6 +686,12 @@ export function App() {
   const headerActions =
     activeView === "workspace" && activeNode ? (
       <>
+        {isNodeLocked ? (
+          <Badge tone="neutral">
+            <Lock size={11} aria-hidden="true" />
+            <span>Locked</span>
+          </Badge>
+        ) : null}
         {saveStatus === "error" ? (
           <span data-merak-autosave="error" {...stylex.props(styles.saveStatusError)}>
             Save failed
@@ -628,11 +709,18 @@ export function App() {
           ref={setEditorHeaderSlot}
           style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
         />
+        <NodeMenuPopover
+          node={activeNode}
+          draftContent={effectiveDraftContent}
+          onUpdateMeta={handleUpdateMeta}
+          onOpenHistory={() => setHistoryOpen(true)}
+        />
       </>
     ) : undefined;
 
   return (
-    <WorkbenchLayout
+    <>
+      <WorkbenchLayout
       spaces={spaces}
       activeView={activeView}
       onActiveViewChange={setActiveView}
@@ -676,11 +764,13 @@ export function App() {
               title: effectiveDraftTitle,
               content: effectiveDraftContent,
             }}
+            readOnly={isNodeLocked}
             theme={resolvedTheme}
             onChange={handleContentChange}
             onSave={handleImmediateSave}
             onTitleChange={handleTitleChange}
             onTitleCommit={handleTitleCommit}
+            onUpdateMeta={handleUpdateMeta}
             headerActionsContainer={editorHeaderSlot}
             onUploadMedia={(file) =>
               uploadMediaFile(file, { spaceId: activeNode.spaceId })
@@ -783,6 +873,15 @@ export function App() {
           }
         />
       )}
-    </WorkbenchLayout>
+      </WorkbenchLayout>
+      {activeNode ? (
+        <NodeHistoryDrawer
+          open={historyOpen}
+          onOpenChange={setHistoryOpen}
+          node={activeNode}
+          onRestored={handleRevisionRestored}
+        />
+      ) : null}
+    </>
   );
 }

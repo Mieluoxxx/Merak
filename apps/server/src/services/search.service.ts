@@ -1,6 +1,8 @@
 import {
   extractCanvasText,
   extractExcalidrawText,
+  nodePropertiesSchema,
+  type NodeProperties,
   type NodeType,
   type SearchResultDto,
 } from "@merak/shared";
@@ -21,6 +23,44 @@ function stripHtmlText(html: string): string {
     .replace(/&#39;/gi, "'")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function extractPropertiesText(properties?: NodeProperties): string {
+  if (!properties) return "";
+  const parts: string[] = [];
+  for (const [key, prop] of Object.entries(properties)) {
+    if (prop.type === "checkbox") {
+      if (prop.value) parts.push(key);
+      continue;
+    }
+    if (prop.type === "multi_select") {
+      if (prop.value.length > 0) {
+        parts.push(key, ...prop.value);
+      }
+      continue;
+    }
+    if (typeof prop.value === "string" && prop.value.trim()) {
+      parts.push(key, prop.value.trim());
+    }
+  }
+  return parts.join(" ");
+}
+
+function parsePropertiesJson(raw?: string | null): NodeProperties | undefined {
+  if (!raw || raw === "{}") return undefined;
+  try {
+    const parsed = nodePropertiesSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildIndexedBody(type: string, content: string, properties?: NodeProperties): string {
+  const body = extractBodyText(type, content);
+  const propsText = extractPropertiesText(properties);
+  if (!propsText) return body;
+  return body ? `${body}\n${propsText}` : propsText;
 }
 
 function extractBodyText(type: string, content: string): string {
@@ -88,7 +128,7 @@ export function createSearchService(
     if (hasNodesTable) {
       const existingNodes = sqlite
         .prepare(
-          `SELECT n.id, n.space_id AS spaceId, s.org_id AS orgId, n.type, n.title, n.content
+          `SELECT n.id, n.space_id AS spaceId, s.org_id AS orgId, n.type, n.title, n.content, n.properties_json AS propertiesJson
            FROM nodes n
            INNER JOIN spaces s ON n.space_id = s.id
            WHERE n.deleted_at IS NULL`,
@@ -100,6 +140,7 @@ export function createSearchService(
         type: string;
         title: string;
         content: string;
+        propertiesJson?: string;
       }>;
 
       const backfillStmt = sqlite.prepare(
@@ -107,7 +148,15 @@ export function createSearchService(
       );
       const backfillTx = sqlite.transaction(() => {
         for (const n of existingNodes) {
-          backfillStmt.run(n.id, n.spaceId, n.orgId, n.type, n.title, extractBodyText(n.type, n.content));
+          const props = parsePropertiesJson(n.propertiesJson);
+          backfillStmt.run(
+            n.id,
+            n.spaceId,
+            n.orgId,
+            n.type,
+            n.title,
+            buildIndexedBody(n.type, n.content, props),
+          );
         }
       });
       backfillTx();
@@ -151,7 +200,7 @@ export function createSearchService(
 
   return {
     indexNode(node): void {
-      const body = extractBodyText(node.type, node.content);
+      const body = buildIndexedBody(node.type, node.content, node.properties);
       deleteStmt.run(node.id);
       insertStmt.run(
         node.id,

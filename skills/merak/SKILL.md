@@ -11,8 +11,8 @@ Use this playbook whenever you read, author, organize, or publish assets in a **
 
 ## 1. Low-Token Discovery & Progressive Reading
 
-1. Call `get_workspace` (defaults to `format: "compact"`) to list accessible spaces (`visibility: "shared"` vs `"private"`). Pass `spaceId` (and optional `rootNodeId` / `maxDepth`) to inspect the node tree with versions and open comment counts.
-2. Call `search_workspace` (supports Chinese & English substrings, `types`, and `spaceId` filters) to locate pages directly. Results include `nodeId`, `path`, `version`, `updatedAt`, and `snippet`.
+1. Call `get_workspace` (defaults to `format: "compact"`) to list accessible spaces (`visibility: "shared"` vs `"private"`). Pass `spaceId` (and optional `rootNodeId` / `maxDepth`) to inspect the node tree with versions, `[locked]` state, and open comment counts.
+2. Call `search_workspace` (supports Chinese & English substrings across titles, structured `properties`, and content, with `types` and `spaceId` filters) to locate pages directly. Results include `nodeId`, `path`, `version`, `updatedAt`, and `snippet`.
 3. Read incrementally with `read_node`:
    - `mode: "meta"` — version, sizes, and metadata only.
    - `mode: "outline"` — Markdown headings/directives with line numbers, denoised Excalidraw element index, Canvas summary, or HTML anchors.
@@ -41,6 +41,7 @@ When creating a doc together with supporting diagrams, HTML prototypes, or sub-p
 - Assign temporary `ref` names (e.g. `ref: "spec"`, `ref: "arch"`) and link hierarchy with `parentRef`.
 - Reference sibling/child nodes before knowing their real IDs using `"$arch"` in `::embed{node="$arch"}`, `::child{node="$arch"}`, or JSON Canvas `nodeId: "$arch"`.
 - Pass `excalidrawGraph` or `canvasGraph` directly inside items to let the server compute non-overlapping layouts on creation.
+- Store note metadata (tags, status, category, date, url, checkbox) in structured `properties` via `create_nodes` or `manage_node(action: "set_properties")` — never leave Obsidian YAML frontmatter (`--- ... ---`) inside Markdown bodies.
 - Pass `idempotencyKey` when retrying uncertain requests to prevent duplicate nodes.
 
 ---
@@ -82,14 +83,14 @@ Prefer `edit_doc` with an atomic `edits[]` batch and `expectedVersion`:
 
 ## 7. Zero-Token Media Uploads
 
-1. **If you have shell/filesystem access**: call `create_upload_ticket` to get a single-use 5-minute `uploadUrl` and run `curl -sf -F "file=@..." "<uploadUrl>"`. This avoids spending LLM tokens encoding `base64Data`.
-2. **Otherwise**: call `upload_media` with `sourceUrl` (public `http(s)` only) or `base64Data`. Image `width`/`height` are auto-detected on upload.
+1. **If you have shell/filesystem access**: call `create_upload_ticket` (supports batch `files: [...]` up to 30 with optional `ref` and `alt`) to get single-use 5-minute `uploadUrl`s and upload via `curl -sf -F "file=@..." "<uploadUrl>"`. The HTTP response returns `{ mediaId, url, markdown, width, height, ref }` directly ready to embed, avoiding LLM token overhead on `base64Data`.
+2. **Otherwise**: call `upload_media` with `sourceUrl` (public `http(s)` only) or `base64Data`; it also returns `markdown` and auto-detected `width`/`height`.
 3. Call `list_media(onlyOrphans: true)` to audit unused assets and `delete_media` when cleaning up.
 
 ---
 
-## 8. Comments, Conflicts & Revision Recovery
+## 8. Comments, Conflicts, Locks & Revision Recovery
 
 - **Block comment workflow**: read `open` threads via `read_node(includeComments: true)` or `manage_comments(action: "list")`, apply edits with `edit_doc`, then reply and mark `action: "resolve"`.
-- **Conflict self-recovery**: write errors return `VERSION_CONFLICT` with `currentVersion` and `PATCH_NOT_FOUND` with `closestMatches` line ranges—inspect the affected slice and retry cleanly.
+- **Conflict & lock handling**: write errors return `VERSION_CONFLICT` with `currentVersion` and `PATCH_NOT_FOUND` with `closestMatches` line ranges—inspect the affected slice and retry cleanly. If an edit returns `NODE_LOCKED`, ask a workspace member to unlock the page in Merak instead of retrying.
 - **Rollback**: use `node_revisions` (`list`, `diff`, `restore`) to inspect prior snapshots or revert a broken edit. Use `manage_node` (`delete` / `restore` / `list_trash`) for node-level lifecycle operations.
