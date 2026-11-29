@@ -19,9 +19,11 @@ import {
 } from "../features/agent/bridge.js";
 import {
   createNode,
+  fetchCurrentActor,
   fetchSpaces,
   workspaceQueryKeys,
 } from "../features/api/workspace-api.js";
+import { AdminAccessPanel } from "../features/auth/AdminAccessPanel.js";
 import { McpTokensPanel } from "../features/auth/McpTokensPanel.js";
 import { MediaGalleryView } from "../features/gallery/MediaGalleryView.js";
 import { CommandPalette } from "../features/search/CommandPalette.js";
@@ -188,6 +190,12 @@ export function WorkbenchLayout({
     enabled: providedSpaces === undefined,
   });
 
+  const meQuery = useQuery({
+    queryKey: workspaceQueryKeys.me(),
+    queryFn: fetchCurrentActor,
+  });
+  const isAdmin = Boolean(meQuery.data?.isAdmin);
+
   const spaces = providedSpaces ?? spacesQuery.data ?? [];
   const activeSpaceId = controlledSpaceId ?? uncontrolledSpaceId ?? spaces[0]?.id ?? null;
   const selectedNodeId = controlledNodeId ?? uncontrolledNodeId;
@@ -304,7 +312,9 @@ export function WorkbenchLayout({
       ? "Media Gallery"
       : activeView === "mcp-tokens"
         ? "MCP Agent Tokens"
-        : (activeSpace?.name ?? "Merak Workspace"));
+        : activeView === "admin"
+          ? "Admin & Backups"
+          : (activeSpace?.name ?? "Merak Workspace"));
 
   return (
     <ThemeScope theme={theme}>
@@ -315,6 +325,7 @@ export function WorkbenchLayout({
             activeView={activeView}
             activeSpaceId={activeSpaceId}
             selectedNodeId={selectedNodeId}
+            isAdmin={isAdmin}
             onSelectView={setView}
             onSelectSpace={(spaceId) => setSpaceId(spaceId)}
             onSelectNode={(nodeId, spaceId) => selectNode(nodeId, spaceId)}
@@ -412,6 +423,8 @@ export function WorkbenchLayout({
               />
             ) : activeView === "mcp-tokens" ? (
               <McpTokensPanel spaces={spaces} />
+            ) : activeView === "admin" ? (
+              <AdminAccessPanel />
             ) : (
               children
             )}

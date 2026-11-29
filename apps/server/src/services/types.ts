@@ -1,9 +1,15 @@
 import type {
+  AdminSettingsDto,
+  BackupOverviewDto,
+  BackupSnapshotDto,
+  BackupTrigger,
   CommentThreadDto,
   CreateCommentThreadInput,
+  CreateInviteCodeInput,
   CreateMcpTokenInput,
   CreateNodeInput,
   CreateSpaceInput,
+  InviteCodeDto,
   McpPermission,
   McpTokenDto,
   McpToolGroup,
@@ -17,6 +23,8 @@ import type {
   NodeTreeItemDto,
   NodeType,
   PatchDocInput,
+  PublicAuthConfigDto,
+  RegistrationMode,
   ReplyCommentInput,
   SearchResultDto,
   SpaceDto,
@@ -33,6 +41,9 @@ export interface AuthContext {
   userId: string;
   orgId: string;
   role: string;
+  isAdmin: boolean;
+  userName?: string;
+  userEmail?: string;
   authType: "session" | "mcp-token";
   actorType: "human" | "agent";
   tokenId?: string;
@@ -200,11 +211,49 @@ export interface CommentService {
   getOpenCountsBySpace(ctx: AuthContext, spaceId: string): Promise<Map<string, number>>;
 }
 
+export interface ReservedInviteGrant {
+  inviteId: string;
+  grantOrgId: string | null;
+  grantRole: "member" | "admin";
+}
+
+export interface AdminService {
+  getPublicAuthConfig(): PublicAuthConfigDto;
+  getAdminSettings(ctx: AuthContext): Promise<AdminSettingsDto>;
+  updateRegistrationMode(
+    ctx: AuthContext,
+    mode: RegistrationMode,
+  ): Promise<AdminSettingsDto>;
+  listInviteCodes(ctx: AuthContext): Promise<InviteCodeDto[]>;
+  createInviteCode(
+    ctx: AuthContext,
+    input: CreateInviteCodeInput,
+  ): Promise<InviteCodeDto>;
+  deleteInviteCode(ctx: AuthContext, inviteId: string): Promise<void>;
+  reserveInviteCode(rawCode: string): ReservedInviteGrant | null;
+  releaseInviteCode(inviteId: string): void;
+}
+
+export interface BackupService {
+  getOverview(ctx: AuthContext): Promise<BackupOverviewDto>;
+  createBackupNow(ctx: AuthContext, trigger?: BackupTrigger): Promise<BackupSnapshotDto>;
+  runScheduledOrCliBackup(trigger?: BackupTrigger): Promise<BackupSnapshotDto>;
+  getSnapshotDbFile(
+    ctx: AuthContext,
+    snapshotId: string,
+  ): Promise<{ filePath: string; filename: string; sizeBytes: number; sha256: string }>;
+  deleteSnapshot(ctx: AuthContext, snapshotId: string): Promise<void>;
+  startScheduler(): void;
+  stopScheduler(): void;
+}
+
 export interface RealtimeBroadcaster {
   publish(event: WsServerEvent): void;
 }
 
 export interface AppServices {
+  admin: AdminService;
+  backups: BackupService;
   spaces: SpaceService;
   nodes: NodeService;
   comments: CommentService;

@@ -1,10 +1,16 @@
 import {
+  type AdminSettingsDto,
   API_ROUTES,
+  type BackupOverviewDto,
+  type BackupSnapshotDto,
   type CommentThreadDto,
   type CreateCommentThreadInput,
+  type CreateInviteCodeInput,
   type CreateMcpTokenInput,
   type CreateNodeInput,
   type CreateSpaceInput,
+  type CurrentActorDto,
+  type InviteCodeDto,
   type McpTokenDto,
   type MediaDto,
   type MediaWithRefsDto,
@@ -13,6 +19,8 @@ import {
   type NodeRevisionDetailDto,
   type NodeRevisionDto,
   type NodeTreeItemDto,
+  type PublicAuthConfigDto,
+  type RegistrationMode,
   type ReplyCommentInput,
   type SearchResultDto,
   type SpaceDto,
@@ -25,6 +33,11 @@ import {
 import { apiFetch } from "../../lib/api.js";
 
 export const workspaceQueryKeys = {
+  authConfig: () => ["auth-config"] as const,
+  me: () => ["me"] as const,
+  adminSettings: () => ["admin-settings"] as const,
+  adminInviteCodes: () => ["admin-invite-codes"] as const,
+  adminBackups: () => ["admin-backups"] as const,
   spaces: (visibility?: SpaceVisibility) =>
     visibility ? (["spaces", visibility] as const) : (["spaces"] as const),
   tree: (spaceId: string) => ["tree", spaceId] as const,
@@ -308,6 +321,63 @@ export async function deleteCommentMessage(
 
 export async function deleteCommentThread(nodeId: string, threadId: string): Promise<void> {
   await apiFetch<unknown>(API_ROUTES.nodeCommentThread(nodeId, threadId), {
+    method: "DELETE",
+  });
+}
+
+// Instance Auth Policy & Admin Invite Management
+export async function fetchPublicAuthConfig(): Promise<PublicAuthConfigDto> {
+  return apiFetch<PublicAuthConfigDto>(API_ROUTES.authConfig);
+}
+
+export async function fetchCurrentActor(): Promise<CurrentActorDto> {
+  return apiFetch<CurrentActorDto>(API_ROUTES.me);
+}
+
+export async function fetchAdminSettings(): Promise<AdminSettingsDto> {
+  return apiFetch<AdminSettingsDto>(API_ROUTES.adminSettings);
+}
+
+export async function updateRegistrationMode(
+  registrationMode: RegistrationMode,
+): Promise<AdminSettingsDto> {
+  return apiFetch<AdminSettingsDto>(API_ROUTES.adminSettings, {
+    method: "PATCH",
+    body: JSON.stringify({ registrationMode }),
+  });
+}
+
+export async function fetchInviteCodes(): Promise<InviteCodeDto[]> {
+  return apiFetch<InviteCodeDto[]>(API_ROUTES.adminInviteCodes);
+}
+
+export async function createInviteCode(
+  input: CreateInviteCodeInput,
+): Promise<InviteCodeDto> {
+  return apiFetch<InviteCodeDto>(API_ROUTES.adminInviteCodes, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteInviteCode(inviteId: string): Promise<void> {
+  await apiFetch<unknown>(API_ROUTES.adminInviteCodeById(inviteId), {
+    method: "DELETE",
+  });
+}
+
+export async function fetchAdminBackups(): Promise<BackupOverviewDto> {
+  return apiFetch<BackupOverviewDto>(API_ROUTES.adminBackups);
+}
+
+export async function createAdminBackup(): Promise<BackupSnapshotDto> {
+  return apiFetch<BackupSnapshotDto>(API_ROUTES.adminBackups, {
+    method: "POST",
+  });
+}
+
+export async function deleteAdminBackup(snapshotId: string): Promise<void> {
+  await apiFetch<unknown>(API_ROUTES.adminBackupById(snapshotId), {
     method: "DELETE",
   });
 }

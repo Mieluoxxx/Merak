@@ -5,6 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "backup": "node dist/cli/backup.js create",
+    "backup:list": "node dist/cli/backup.js list",
+    "backup:restore": "node dist/cli/backup.js restore",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
     "db:push": "drizzle-kit push"

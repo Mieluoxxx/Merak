@@ -7,9 +7,15 @@ import {
   type MerakDb,
 } from "../auth/index.js";
 import { createAuthMiddleware } from "../auth/middleware.js";
+import {
+  type SignupExecutionContext,
+  signupContextStorage,
+} from "../auth/signup-context.js";
 import { db as defaultDb } from "../db/client.js";
-import type { AppServices } from "../services/types.js";
+import { resolveClientIp } from "../middleware/rate-limit.js";
+import type { AppServices, ReservedInviteGrant } from "../services/types.js";
 import { mountWsRoute, WsBroadcaster } from "../ws/index.js";
+import { mountAdminRoutes } from "./admin.js";
 import { mountMcpTokenRoutes } from "./mcp-tokens.js";
 import { mountMediaRoutes } from "./media.js";
 import { mountNodeRoutes } from "./nodes.js";
@@ -27,6 +33,36 @@ export interface MountedCoreRoutes {
   nodeWs?: NodeWebSocket;
 }
 
+async function extractInviteCodeFromRequest(
+  rawReq: Request,
+  headerValue: string | undefined,
+): Promise<string | null> {
+  const fromHeader = headerValue?.trim();
+  if (fromHeader) return fromHeader;
+
+  const contentType = rawReq.headers.get("content-type")?.toLowerCase() ?? "";
+  if (!contentType.includes("application/json")) return null;
+
+  try {
+    const parsed = (await rawReq.clone().json()) as { inviteCode?: unknown } | null;
+    if (parsed && typeof parsed.inviteCode === "string" && parsed.inviteCode.trim()) {
+      return parsed.inviteCode.trim();
+    }
+  } catch {
+    // Ignore malformed JSON here; Better Auth will handle body validation.
+  }
+  return null;
+}
+
+function withResolvedClientIp(rawReq: Request, clientIp: string): Request {
+  const headers = new Headers(rawReq.headers);
+  headers.delete("x-merak-client-ip");
+  if (clientIp && clientIp !== "unknown") {
+    headers.set("x-merak-client-ip", clientIp);
+  }
+  return new Request(rawReq, { headers });
+}
+
 export function mountCoreRoutes(
   app: Hono<any, any, any>,
   services: AppServices,
@@ -35,9 +71,89 @@ export function mountCoreRoutes(
   const authInstance = options?.auth ?? defaultAuth;
   const dbInstance = options?.db ?? defaultDb;
 
+  // Enforce instance registration mode & invite codes before delegating sign-up to Better Auth.
+  app.post(`${API_ROUTES.authBase}/sign-up/*`, async (c) => {
+    const config = services.admin.getPublicAuthConfig();
+    const rawInviteCode = await extractInviteCodeFromRequest(
+      c.req.raw,
+      c.req.header("x-merak-invite-code"),
+    );
+
+    let reserved: ReservedInviteGrant | null = null;
+    const isBootstrapAdmin = config.bootstrapRequired;
+
+    if (!isBootstrapAdmin) {
+      if (config.mode === "closed") {
+        return c.json(
+          {
+            error: "Registration is currently closed by the administrator.",
+            message: "Registration is currently closed by the administrator.",
+            code: "REGISTRATION_CLOSED",
+          },
+          403,
+        );
+      }
+
+      if (config.mode === "invite_only") {
+        if (!rawInviteCode) {
+          return c.json(
+            {
+              error: "An invite code is required to create an account.",
+              message: "An invite code is required to create an account.",
+              code: "INVITE_CODE_REQUIRED",
+            },
+            403,
+          );
+        }
+        reserved = services.admin.reserveInviteCode(rawInviteCode);
+        if (!reserved) {
+          return c.json(
+            {
+              error: "Invite code is invalid, expired, or has reached its usage limit.",
+              message: "Invite code is invalid, expired, or has reached its usage limit.",
+              code: "INVALID_INVITE_CODE",
+            },
+            403,
+          );
+        }
+      } else if (rawInviteCode) {
+        reserved = services.admin.reserveInviteCode(rawInviteCode);
+        if (!reserved) {
+          return c.json(
+            {
+              error: "Invite code is invalid, expired, or has reached its usage limit.",
+              message: "Invite code is invalid, expired, or has reached its usage limit.",
+              code: "INVALID_INVITE_CODE",
+            },
+            403,
+          );
+        }
+      }
+    }
+
+    const signupCtx: SignupExecutionContext = {
+      isBootstrapAdmin,
+      grantOrgId: reserved?.grantOrgId ?? null,
+      grantRole: reserved?.grantRole ?? "member",
+      inviteCodeId: reserved?.inviteId ?? null,
+      inviteConsumed: false,
+    };
+
+    try {
+      const forwardedReq = withResolvedClientIp(c.req.raw, resolveClientIp(c));
+      return await signupContextStorage.run(signupCtx, () =>
+        authInstance.handler(forwardedReq),
+      );
+    } finally {
+      if (signupCtx.inviteCodeId && !signupCtx.inviteConsumed) {
+        services.admin.releaseInviteCode(signupCtx.inviteCodeId);
+      }
+    }
+  });
+
   // Better Auth handler (public auth endpoints)
   app.on(["POST", "GET"], `${API_ROUTES.authBase}/*`, (c) =>
-    authInstance.handler(c.req.raw),
+    authInstance.handler(withResolvedClientIp(c.req.raw, resolveClientIp(c))),
   );
 
   // Dual session / MCP token auth middleware for protected API routes
@@ -48,6 +164,12 @@ export function mountCoreRoutes(
   });
 
   const protectedPatterns = [
+    API_ROUTES.me,
+    API_ROUTES.adminSettings,
+    API_ROUTES.adminInviteCodes,
+    `${API_ROUTES.adminInviteCodes}/*`,
+    API_ROUTES.adminBackups,
+    `${API_ROUTES.adminBackups}/*`,
     API_ROUTES.spaces,
     `${API_ROUTES.spaces}/*`,
     API_ROUTES.nodes,
@@ -63,6 +185,7 @@ export function mountCoreRoutes(
     app.use(pattern, authMiddleware);
   }
 
+  mountAdminRoutes(app, services);
   mountSpaceRoutes(app, services);
   mountNodeRoutes(app, services);
   mountMediaRoutes(app, services);

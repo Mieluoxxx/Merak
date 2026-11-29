@@ -1,11 +1,32 @@
 import { API_ROUTES } from "@merak/shared";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Hono } from "hono";
+import { env } from "../env.js";
 import type { AppServices } from "../services/types.js";
 import { extractBearerToken } from "./scopes.js";
 import { createMerakMcpServer } from "./server.js";
 
 const MAX_MCP_REQUEST_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB (accommodates base64 upload_media payloads)
+
+function resolvePublicBaseUrl(rawUrl: string, headers: Headers): string | undefined {
+  if (env.PUBLIC_BASE_URL) {
+    return env.PUBLIC_BASE_URL;
+  }
+  if (env.TRUST_PROXY) {
+    const forwardedHost = headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const host = forwardedHost || headers.get("host")?.trim();
+    if (host) {
+      const forwardedProto = headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+      const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : "https";
+      return `${proto}://${host}`;
+    }
+  }
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return undefined;
+  }
+}
 
 function jsonRpcErrorResponse(
   status: number,
@@ -79,12 +100,7 @@ export function mountMcpRoutes(app: Hono, services: AppServices): void {
       );
     }
 
-    let baseUrl: string | undefined;
-    try {
-      baseUrl = new URL(c.req.url).origin;
-    } catch {
-      baseUrl = undefined;
-    }
+    const baseUrl = resolvePublicBaseUrl(c.req.url, c.req.raw.headers);
 
     const server = createMerakMcpServer(services, authCtx, { baseUrl });
     const transport = new WebStandardStreamableHTTPServerTransport({

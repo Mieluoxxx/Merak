@@ -7,6 +7,7 @@ import {
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { MerakDb } from "../auth/index.js";
+import { canViewSpace } from "../auth/middleware.js";
 import * as schema from "../db/schema.js";
 import { BadRequestError, ForbiddenError, NotFoundError } from "./errors.js";
 import type { AuthContext, McpTokenService } from "./types.js";
@@ -38,6 +39,10 @@ function toMcpTokenDto(row: McpTokenRow): McpTokenDto {
   };
 }
 
+function canManageOrgTokens(ctx: AuthContext): boolean {
+  return ctx.isAdmin || ctx.role === "owner" || ctx.role === "admin";
+}
+
 export function createMcpTokenService(db: MerakDb): McpTokenService {
   return {
     async listTokens(ctx: AuthContext): Promise<McpTokenDto[]> {
@@ -45,10 +50,17 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         throw new ForbiddenError("MCP tokens cannot list API tokens");
       }
 
+      const condition = canManageOrgTokens(ctx)
+        ? eq(schema.mcpTokens.orgId, ctx.orgId)
+        : and(
+            eq(schema.mcpTokens.orgId, ctx.orgId),
+            eq(schema.mcpTokens.userId, ctx.userId),
+          );
+
       const rows = await db
         .select()
         .from(schema.mcpTokens)
-        .where(eq(schema.mcpTokens.orgId, ctx.orgId))
+        .where(condition)
         .orderBy(desc(schema.mcpTokens.createdAt));
 
       const nowMs = Date.now();
@@ -87,7 +99,11 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
       if (input.scopes.spaceIds !== "*") {
         const uniqueIds = [...new Set(input.scopes.spaceIds)];
         const existingSpaces = await db
-          .select({ id: schema.spaces.id })
+          .select({
+            id: schema.spaces.id,
+            visibility: schema.spaces.visibility,
+            ownerUserId: schema.spaces.ownerUserId,
+          })
           .from(schema.spaces)
           .where(
             and(
@@ -95,8 +111,9 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
               inArray(schema.spaces.id, uniqueIds),
             ),
           );
-        if (existingSpaces.length !== uniqueIds.length) {
-          throw new BadRequestError("One or more scoped spaceIds do not exist in this organization");
+        const accessibleCount = existingSpaces.filter((s) => canViewSpace(ctx, s)).length;
+        if (accessibleCount !== uniqueIds.length) {
+          throw new BadRequestError("One or more scoped spaceIds do not exist or are inaccessible");
         }
       }
 
@@ -133,7 +150,10 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
       }
 
       const rows = await db
-        .select({ id: schema.mcpTokens.id })
+        .select({
+          id: schema.mcpTokens.id,
+          userId: schema.mcpTokens.userId,
+        })
         .from(schema.mcpTokens)
         .where(
           and(
@@ -143,8 +163,12 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         )
         .limit(1);
 
-      if (rows.length === 0) {
+      const target = rows[0];
+      if (!target) {
         throw new NotFoundError("MCP token not found");
+      }
+      if (!canManageOrgTokens(ctx) && target.userId !== ctx.userId) {
+        throw new ForbiddenError("You can only delete your own MCP tokens");
       }
 
       await db
@@ -211,6 +235,7 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         userId: row.userId,
         orgId: row.orgId,
         role: membership.role,
+        isAdmin: false,
         authType: "mcp-token",
         actorType: "agent",
         tokenId: row.id,

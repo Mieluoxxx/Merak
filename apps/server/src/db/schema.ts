@@ -18,6 +18,7 @@ export const user = sqliteTable("user", {
   email: text("email").notNull().unique(),
   emailVerified: integer("email_verified", { mode: "boolean" }).notNull().default(false),
   image: text("image"),
+  isAdmin: integer("is_admin", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -104,6 +105,41 @@ export const invitation = sqliteTable("invitation", {
     .notNull()
     .references(() => user.id, { onDelete: "cascade" }),
 });
+
+// --- Instance Settings & Invite-Only Registration ---
+
+export const appSettings = sqliteTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const inviteCodes = sqliteTable(
+  "invite_codes",
+  {
+    id: text("id").primaryKey(),
+    code: text("code").notNull().unique(),
+    note: text("note"),
+    grantOrgId: text("grant_org_id").references(() => organization.id, {
+      onDelete: "set null",
+    }),
+    grantRole: text("grant_role", { enum: ["member", "admin"] })
+      .notNull()
+      .default("member"),
+    maxUses: integer("max_uses").notNull().default(1),
+    usedCount: integer("used_count").notNull().default(0),
+    expiresAt: text("expires_at"),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index("invite_codes_created_idx").on(table.createdAt)],
+);
 
 // --- Merak Domain Tables ---
 

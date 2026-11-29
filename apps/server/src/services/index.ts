@@ -3,6 +3,8 @@ import type { MerakDb } from "../auth/index.js";
 import { db as defaultDb, sqlite as defaultSqlite } from "../db/client.js";
 import { env } from "../env.js";
 import { WsBroadcaster } from "../ws/broadcaster.js";
+import { createAdminService } from "./admin.service.js";
+import { createBackupService } from "./backup.service.js";
 import { createCommentService } from "./comment.service.js";
 import { createMcpTokenService } from "./mcp-token.service.js";
 import { createMediaService } from "./media.service.js";
@@ -15,6 +17,8 @@ export interface CreateServicesDeps {
   db?: MerakDb;
   sqlite?: InstanceType<typeof Database>;
   mediaDir?: string;
+  backupDir?: string;
+  backupEnabled?: boolean;
   realtime?: RealtimeBroadcaster;
 }
 
@@ -35,6 +39,13 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
 
   const realtime: RealtimeBroadcaster = deps?.realtime ?? broadcaster!;
 
+  const admin = createAdminService({ db: dbInstance, sqlite: sqliteInstance });
+  const backups = createBackupService({
+    sqlite: sqliteInstance,
+    mediaDir,
+    backupDir: deps?.backupDir,
+    enabled: deps?.backupEnabled,
+  });
   const search = createSearchService(sqliteInstance);
   const media = createMediaService({ db: dbInstance, mediaDir, realtime });
   const spaces = createSpaceService({ db: dbInstance, search, realtime });
@@ -49,6 +60,8 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
   const mcpTokens = createMcpTokenService(dbInstance);
 
   return {
+    admin,
+    backups,
     spaces,
     nodes,
     comments,

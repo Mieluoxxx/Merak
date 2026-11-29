@@ -17,6 +17,25 @@ function sanitizeHeaderFilename(filename: string): string {
   return filename.replace(/[\r\n"\\]/g, "_");
 }
 
+const ACTIVE_OR_SCRIPT_MIME_PREFIXES = [
+  "text/html",
+  "application/xhtml+xml",
+  "image/svg+xml",
+  "text/javascript",
+  "application/javascript",
+  "application/x-javascript",
+  "text/xml",
+  "application/xml",
+];
+
+function isScriptCapableMime(mimeType: string): boolean {
+  const normalized = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return (
+    ACTIVE_OR_SCRIPT_MIME_PREFIXES.includes(normalized) ||
+    normalized.endsWith("+xml")
+  );
+}
+
 export function mountMediaRoutes(
   app: Hono<any, any, any>,
   services: AppServices,
@@ -87,15 +106,23 @@ export function mountMediaRoutes(
     }
 
     const { meta, data } = result;
+    const forceAttachment = isScriptCapableMime(meta.mimeType);
+    const dispositionType = forceAttachment ? "attachment" : "inline";
+    const headers: Record<string, string> = {
+      "Content-Type": meta.mimeType,
+      "Content-Length": String(data.byteLength),
+      "Cache-Control": "private, max-age=31536000, immutable",
+      ETag: `"${meta.sha256}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": `${dispositionType}; filename="${sanitizeHeaderFilename(meta.filename)}"`,
+    };
+    if (forceAttachment) {
+      headers["Content-Security-Policy"] = "sandbox; default-src 'none'";
+    }
+
     return new Response(new Uint8Array(data), {
       status: 200,
-      headers: {
-        "Content-Type": meta.mimeType,
-        "Content-Length": String(data.byteLength),
-        "Cache-Control": "public, max-age=31536000, immutable",
-        ETag: `"${meta.sha256}"`,
-        "Content-Disposition": `inline; filename="${sanitizeHeaderFilename(meta.filename)}"`,
-      },
+      headers,
     });
   });
 

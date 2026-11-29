@@ -29,6 +29,7 @@ export interface SignUpEmailParams {
   name: string;
   email: string;
   password: string;
+  inviteCode?: string;
 }
 
 export interface InviteMemberParams {
@@ -59,11 +60,21 @@ export async function signInWithEmail(params: SignInEmailParams) {
 }
 
 export async function signUpWithEmail(params: SignUpEmailParams) {
-  const result = await authClient.signUp.email({
-    name: params.name,
-    email: params.email,
-    password: params.password,
-  });
+  const trimmedInvite = params.inviteCode?.trim();
+  const result = await authClient.signUp.email(
+    {
+      name: params.name,
+      email: params.email,
+      password: params.password,
+    },
+    trimmedInvite
+      ? {
+          headers: {
+            "X-Merak-Invite-Code": trimmedInvite,
+          },
+        }
+      : undefined,
+  );
   if (result.error) {
     throw new Error(extractAuthError(result.error, "Failed to create account"));
   }

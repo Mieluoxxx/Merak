@@ -6,6 +6,10 @@
   "scripts": {
     "dev:server": "pnpm --filter @merak/server dev",
     "dev:web": "pnpm --filter @merak/web dev",
+    "start": "pnpm --filter @merak/server start",
+    "backup": "pnpm --filter @merak/server backup",
+    "backup:list": "pnpm --filter @merak/server backup:list",
+    "backup:restore": "pnpm --filter @merak/server backup:restore",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "db:push": "pnpm --filter @merak/server db:push"

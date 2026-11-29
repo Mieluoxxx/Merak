@@ -125,10 +125,25 @@ export async function resolveAuthFromHeaders(
     return null;
   }
 
+  const userRows = await deps.db
+    .select({
+      isAdmin: schema.user.isAdmin,
+      name: schema.user.name,
+      email: schema.user.email,
+    })
+    .from(schema.user)
+    .where(eq(schema.user.id, userId))
+    .limit(1);
+
+  const dbUser = userRows[0];
+
   return {
     userId,
     orgId: membership.organizationId,
     role: membership.role,
+    isAdmin: Boolean(dbUser?.isAdmin),
+    userName: dbUser?.name ?? sessionResult.user.name,
+    userEmail: dbUser?.email ?? sessionResult.user.email,
     authType: "session",
     actorType: "human",
   };

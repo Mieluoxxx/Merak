@@ -6,6 +6,7 @@ import { nanoid } from "nanoid";
 import { db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { env } from "../env.js";
+import { signupContextStorage } from "./signup-context.js";
 
 export type MerakDb = typeof db;
 
@@ -32,7 +33,13 @@ export function createAuth(dbInstance: MerakDb = db, options?: CreateAuthOptions
     }),
     secret: options?.secret ?? env.BETTER_AUTH_SECRET,
     baseURL: options?.baseURL ?? env.BETTER_AUTH_URL,
-    trustedOrigins: options?.trustedOrigins ?? [env.WEB_ORIGIN],
+    trustedOrigins: options?.trustedOrigins ?? [...env.CORS_ORIGINS],
+    advanced: {
+      useSecureCookies: env.USE_SECURE_COOKIES,
+      ipAddress: {
+        ipAddressHeaders: ["x-merak-client-ip"],
+      },
+    },
     emailAndPassword: {
       enabled: true,
     },
@@ -46,6 +53,24 @@ export function createAuth(dbInstance: MerakDb = db, options?: CreateAuthOptions
       user: {
         create: {
           after: async (createdUser) => {
+            const signupCtx = signupContextStorage.getStore();
+            if (signupCtx) {
+              signupCtx.inviteConsumed = true;
+            }
+
+            const existingAdmins = await dbInstance
+              .select({ id: schema.user.id })
+              .from(schema.user)
+              .where(eq(schema.user.isAdmin, true))
+              .limit(1);
+            const isEmailAdmin = env.ADMIN_EMAILS.includes(createdUser.email.toLowerCase());
+            if (signupCtx?.isBootstrapAdmin || isEmailAdmin || existingAdmins.length === 0) {
+              await dbInstance
+                .update(schema.user)
+                .set({ isAdmin: true })
+                .where(eq(schema.user.id, createdUser.id));
+            }
+
             const existingMembership = await dbInstance
               .select({ id: schema.member.id })
               .from(schema.member)
@@ -58,6 +83,51 @@ export function createAuth(dbInstance: MerakDb = db, options?: CreateAuthOptions
 
             const now = new Date();
             const nowIso = now.toISOString();
+
+            if (signupCtx?.grantOrgId) {
+              const targetOrgRows = await dbInstance
+                .select({ id: schema.organization.id })
+                .from(schema.organization)
+                .where(eq(schema.organization.id, signupCtx.grantOrgId))
+                .limit(1);
+
+              const targetOrg = targetOrgRows[0];
+              if (targetOrg) {
+                await dbInstance.insert(schema.member).values({
+                  id: `mem_${nanoid(16)}`,
+                  organizationId: targetOrg.id,
+                  userId: createdUser.id,
+                  role: signupCtx.grantRole,
+                  createdAt: now,
+                });
+
+                await dbInstance.insert(schema.spaces).values({
+                  id: `spc_${nanoid(16)}`,
+                  orgId: targetOrg.id,
+                  visibility: "private",
+                  ownerUserId: createdUser.id,
+                  slug: `personal-${nanoid(6).toLowerCase()}`,
+                  name: "Personal",
+                  icon: "folder",
+                  description: "Default private project",
+                  sortOrder: "i",
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                });
+
+                await dbInstance
+                  .update(schema.session)
+                  .set({ activeOrganizationId: targetOrg.id })
+                  .where(
+                    and(
+                      eq(schema.session.userId, createdUser.id),
+                      isNull(schema.session.activeOrganizationId),
+                    ),
+                  );
+                return;
+              }
+            }
+
             const orgId = `org_${nanoid(16)}`;
             const memberId = `mem_${nanoid(16)}`;
             const spaceId = `spc_${nanoid(16)}`;

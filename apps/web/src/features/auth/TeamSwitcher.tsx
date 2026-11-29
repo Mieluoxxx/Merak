@@ -12,7 +12,7 @@ import {
 import { colors, font, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, Check, ChevronDown, LogOut, UserPlus } from "lucide-react";
+import { Building2, Check, ChevronDown, LogOut, ShieldCheck, UserPlus } from "lucide-react";
 import { useState } from "react";
 import {
   extractAuthError,
@@ -25,6 +25,8 @@ import {
 import { InviteMemberDialog } from "./InviteMemberDialog.js";
 
 export interface TeamSwitcherProps {
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
   onOrganizationChanged?: (organizationId: string) => void;
   onSignedOut?: () => void;
 }
@@ -121,7 +123,12 @@ const styles = stylex.create({
   },
 });
 
-export function TeamSwitcher({ onOrganizationChanged, onSignedOut }: TeamSwitcherProps) {
+export function TeamSwitcher({
+  isAdmin = false,
+  onOpenAdmin,
+  onOrganizationChanged,
+  onSignedOut,
+}: TeamSwitcherProps) {
   const queryClient = useQueryClient();
   const session = useSession();
   const activeOrg = useActiveOrganization();
@@ -227,6 +234,15 @@ export function TeamSwitcher({ onOrganizationChanged, onSignedOut }: TeamSwitche
             </MenuItemIcon>
             <span>Invite Collaborators</span>
           </MenuItem>
+
+          {isAdmin && onOpenAdmin ? (
+            <MenuItem value="action:admin-access" onSelect={() => onOpenAdmin()}>
+              <MenuItemIcon>
+                <ShieldCheck size={14} />
+              </MenuItemIcon>
+              <span>Admin &amp; Backups</span>
+            </MenuItem>
+          ) : null}
 
           {session.data?.user ? (
             <>

@@ -10,7 +10,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { WsConnectionState } from "../../lib/ws.js";
 
-export type WorkbenchView = "workspace" | "gallery" | "mcp-tokens";
+export type WorkbenchView = "workspace" | "gallery" | "mcp-tokens" | "admin";
 
 export interface MerakWorkbenchStateSnapshot {
   activeView: WorkbenchView;
@@ -123,13 +123,14 @@ export const MERAK_WORKBENCH_TOOL_SCHEMAS: readonly MerakToolSchema[] = [
   },
   {
     name: "merak.openView",
-    description: "Switch the top-level Merak workbench view (workspace, gallery, or mcp-tokens).",
+    description:
+      "Switch the top-level Merak workbench view (workspace, gallery, mcp-tokens, or admin).",
     inputSchema: {
       type: "object",
       properties: {
         view: {
           type: "string",
-          enum: ["workspace", "gallery", "mcp-tokens"],
+          enum: ["workspace", "gallery", "mcp-tokens", "admin"],
           description: "Target workbench view.",
         },
       },
@@ -193,7 +194,12 @@ export function initMerakAgentBridge(options: InitMerakAgentBridgeOptions): Mera
       }
       case "merak.openView": {
         const view = input.view;
-        if (view !== "workspace" && view !== "gallery" && view !== "mcp-tokens") {
+        if (
+          view !== "workspace" &&
+          view !== "gallery" &&
+          view !== "mcp-tokens" &&
+          view !== "admin"
+        ) {
           throw new Error(`Invalid view "${String(view)}"`);
         }
         await currentHandlers.openView?.(view);

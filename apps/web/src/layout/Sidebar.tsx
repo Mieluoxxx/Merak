@@ -51,6 +51,7 @@ import {
   PenTool,
   Plus,
   Search,
+  ShieldCheck,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import type { WorkbenchView } from "../features/agent/bridge.js";
@@ -68,6 +69,7 @@ export interface SidebarProps {
   activeView: WorkbenchView;
   activeSpaceId: string | null;
   selectedNodeId: string | null;
+  isAdmin?: boolean;
   onSelectView: (view: WorkbenchView) => void;
   onSelectSpace: (spaceId: string) => void;
   onSelectNode: (nodeId: string, spaceId: string) => void;
@@ -351,6 +353,7 @@ export function Sidebar({
   activeView,
   activeSpaceId,
   selectedNodeId,
+  isAdmin = false,
   onSelectView,
   onSelectSpace,
   onSelectNode,
@@ -671,6 +674,20 @@ export function Sidebar({
                 <KeyRound size={15} />
                 <span>MCP Tokens</span>
               </button>
+
+              {isAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectView("admin")}
+                  {...stylex.props(
+                    styles.navButton,
+                    activeView === "admin" && styles.navButtonActive,
+                  )}
+                >
+                  <ShieldCheck size={15} />
+                  <span>Admin &amp; Backups</span>
+                </button>
+              ) : null}
             </nav>
           </ScrollAreaContent>
         </ScrollAreaViewport>
@@ -681,6 +698,8 @@ export function Sidebar({
 
       <div {...stylex.props(styles.bottomSwitcher)}>
         <TeamSwitcher
+          isAdmin={isAdmin}
+          onOpenAdmin={() => onSelectView("admin")}
           onOrganizationChanged={onOrganizationChanged}
           onSignedOut={onSignedOut}
         />
