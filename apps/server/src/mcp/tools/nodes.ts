@@ -33,6 +33,12 @@ import {
   isWriteAllowed,
 } from "../scopes.js";
 import {
+  createNodesOutputSchema,
+  manageNodeOutputSchema,
+  nodeRevisionsOutputSchema,
+  readNodeOutputSchema,
+} from "./output-schemas.js";
+import {
   getSiblingsForParent,
   inspectMarkdownContent,
   isDescendantInTree,
@@ -174,7 +180,7 @@ export function registerNodeTools(
     {
       title: "Read Node (Progressive Modes)",
       description:
-        "Read a node with progressive token control: 'meta' (version/sizes only), 'outline' (headings, directives, or denoised diagram elements), 'slice' (by startLine/endLine, sectionHeading, or elementIds), or 'full'. Auto-picks 'outline' for large nodes (>4KB) when mode is omitted.",
+        "Read a node with progressive token control: 'meta' (version/sizes only), 'outline' (headings, directives, or denoised diagram elements), 'slice' (by startLine/endLine, sectionHeading, or elementIds), or 'full' (raw unnumbered content in structuredContent; line-numbered text for doc/html). Auto-picks 'outline' for large nodes (>4KB) when mode is omitted.",
       inputSchema: {
         nodeId: z.string().min(1).describe("Target node ID."),
         mode: z
@@ -198,6 +204,7 @@ export function registerNodeTools(
           .optional()
           .describe("When true, include open comment threads attached to this node."),
       },
+      outputSchema: readNodeOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -250,7 +257,7 @@ export function registerNodeTools(
         };
 
         if (effectiveMode === "meta") {
-          return new ToolReceipt(baseMeta, baseMeta);
+          return new ToolReceipt({ ...baseMeta, mode: "meta" });
         }
 
         if (effectiveMode === "outline") {
@@ -272,7 +279,7 @@ export function registerNodeTools(
             outline,
             hint: 'Use read_node(mode: "slice", ...) or read_node(mode: "full") to inspect specific sections or lines.',
           };
-          return new ToolReceipt(payload, payload);
+          return new ToolReceipt(payload);
         }
 
         if (effectiveMode === "slice") {
@@ -287,8 +294,7 @@ export function registerNodeTools(
               const containerId = typeof el.containerId === "string" ? el.containerId : "";
               return idSet.has(id) || idSet.has(containerId);
             });
-            const payload = { ...baseMeta, mode: "slice", elements: matched };
-            return new ToolReceipt(payload, payload);
+            return new ToolReceipt({ ...baseMeta, mode: "slice", elements: matched });
           }
 
           if (node.type === "canvas" && elementIds && elementIds.length > 0) {
@@ -300,13 +306,12 @@ export function registerNodeTools(
             const matchedEdges = parsed.edges.filter(
               (e) => idSet.has(e.fromNode) || idSet.has(e.toNode),
             );
-            const payload = {
+            return new ToolReceipt({
               ...baseMeta,
               mode: "slice",
               nodes: matchedNodes,
               edges: matchedEdges,
-            };
-            return new ToolReceipt(payload, payload);
+            });
           }
 
           let sliceStart = startLine;
@@ -324,16 +329,20 @@ export function registerNodeTools(
           }
 
           const sliced = sliceTextByLines(node.content, sliceStart, sliceEnd);
-          const payload = { ...baseMeta, mode: "slice", ...sliced };
-          return new ToolReceipt(payload, payload);
+          return new ToolReceipt({ ...baseMeta, mode: "slice", ...sliced });
         }
 
         const numbered =
           node.type === "doc" || node.type === "html"
             ? sliceTextByLines(node.content, 1, Number.MAX_SAFE_INTEGER).text
             : node.content;
-        const payload = { ...baseMeta, mode: "full", content: numbered };
-        return new ToolReceipt(payload, { ...baseMeta, mode: "full", content: node.content });
+        const structuredPayload = { ...baseMeta, mode: "full", content: node.content };
+        if (numbered === node.content) {
+          return new ToolReceipt(structuredPayload);
+        }
+        return new ToolReceipt(structuredPayload, {
+          textPayload: { ...baseMeta, mode: "full", content: numbered },
+        });
       }),
   );
 
@@ -359,6 +368,7 @@ export function registerNodeTools(
             .optional()
             .describe("Optional idempotency key (10 min TTL) to prevent duplicate creation on retry."),
         },
+        outputSchema: createNodesOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -376,10 +386,7 @@ export function registerNodeTools(
           if (cacheKey) {
             const cached = batchCreateIdempotencyCache.get(cacheKey);
             if (cached) {
-              return new ToolReceipt(
-                { ...cached.receipt, deduplicated: true },
-                { ...cached.receipt, deduplicated: true },
-              );
+              return new ToolReceipt({ ...cached.receipt, deduplicated: true });
             }
           }
 
@@ -532,7 +539,7 @@ export function registerNodeTools(
             });
           }
 
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
 
@@ -569,6 +576,7 @@ export function registerNodeTools(
             .optional()
             .describe("Optional optimistic concurrency version for rename or set_properties."),
         },
+        outputSchema: manageNodeOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: true,
@@ -593,6 +601,7 @@ export function registerNodeTools(
             if (spaceId) assertSpaceAccess(ctx, spaceId, "manage_node");
             const trashed = await services.nodes.listTrash(ctx, spaceId);
             const summary = {
+              action: "list_trash",
               count: trashed.length,
               items: trashed.map((n) => ({
                 id: n.id,
@@ -602,7 +611,7 @@ export function registerNodeTools(
                 deletedAt: n.deletedAt,
               })),
             };
-            return new ToolReceipt(summary, summary);
+            return new ToolReceipt(summary);
           }
 
           if (!nodeId) {
@@ -612,7 +621,7 @@ export function registerNodeTools(
           if (action === "restore") {
             const restored = await services.nodes.restoreNode(ctx, nodeId);
             const receipt = { action: "restored", node: toNodeReceiptSummary(restored) };
-            return new ToolReceipt(receipt, receipt);
+            return new ToolReceipt(receipt);
           }
 
           const existing = await services.nodes.getNode(ctx, nodeId);
@@ -631,7 +640,7 @@ export function registerNodeTools(
               expectedVersion,
             });
             const receipt = { action: "renamed", node: toNodeReceiptSummary(updated) };
-            return new ToolReceipt(receipt, receipt);
+            return new ToolReceipt(receipt);
           }
 
           if (action === "set_properties") {
@@ -649,7 +658,7 @@ export function registerNodeTools(
               node: toNodeReceiptSummary(updated),
               properties: updated.properties,
             };
-            return new ToolReceipt(receipt, receipt);
+            return new ToolReceipt(receipt);
           }
 
           if (action === "delete") {
@@ -660,7 +669,7 @@ export function registerNodeTools(
               spaceId: existing.spaceId,
               recoverable: true,
             };
-            return new ToolReceipt(receipt, receipt);
+            return new ToolReceipt(receipt);
           }
 
           // action === "move"
@@ -733,7 +742,7 @@ export function registerNodeTools(
             sortOrder,
           });
           const receipt = { action: "moved", node: toNodeReceiptSummary(moved) };
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
   }
@@ -755,6 +764,7 @@ export function registerNodeTools(
         version: z.number().int().positive().optional().describe("Specific version number."),
         limit: z.number().int().min(1).max(50).optional().describe("Maximum revisions to list."),
       },
+      outputSchema: nodeRevisionsOutputSchema,
       annotations: {
         readOnlyHint: !writeAllowed,
         destructiveHint: false,
@@ -770,8 +780,8 @@ export function registerNodeTools(
 
         if (action === "list") {
           const revisions = await services.nodes.listRevisions(ctx, nodeId, limit ?? 20);
-          const payload = { nodeId, currentVersion: node.version, revisions };
-          return new ToolReceipt(payload, payload);
+          const payload = { action: "list", nodeId, currentVersion: node.version, revisions };
+          return new ToolReceipt(payload);
         }
 
         const key = revisionId ?? version;
@@ -792,7 +802,7 @@ export function registerNodeTools(
             restoredFrom: key,
             node: toNodeReceiptSummary(restored),
           };
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }
 
         const rev = await services.nodes.getRevision(ctx, nodeId, key);
@@ -803,15 +813,16 @@ export function registerNodeTools(
         if (actionName === "diff") {
           const diff = computeLineDiff(rev.content, node.content);
           const payload = {
+            action: "diff",
             nodeId,
             fromVersion: rev.version,
             toVersion: node.version,
             diff,
           };
-          return new ToolReceipt(payload, payload);
+          return new ToolReceipt(payload);
         }
 
-        return new ToolReceipt({ revision: rev }, { revision: rev });
+        return new ToolReceipt({ action: "get", revision: rev });
       }),
   );
 }

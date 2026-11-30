@@ -15,6 +15,12 @@ import {
   isSpaceAllowed,
   isWriteAllowed,
 } from "../scopes.js";
+import {
+  getAuthoringGuideOutputSchema,
+  getWorkspaceOutputSchema,
+  manageSpaceOutputSchema,
+  searchWorkspaceOutputSchema,
+} from "./output-schemas.js";
 import { findNodeInTree } from "./shared.js";
 
 function pruneTreeDepth(
@@ -97,7 +103,7 @@ export function registerWorkspaceTools(
     {
       title: "Get Workspace Spaces & Node Tree",
       description:
-        "Discover accessible spaces and optionally retrieve a space or subtree in token-efficient compact format (with node IDs, types, [locked] state, versions, and open comment counts).",
+        "Discover accessible spaces and optionally retrieve a space or subtree. Defaults to format='compact' (returns compactSpaces or compactTree text to save tokens). Pass format='json' for structured spaces/tree/openCommentCounts fields.",
       inputSchema: {
         spaceId: z
           .string()
@@ -131,6 +137,7 @@ export function registerWorkspaceTools(
           .optional()
           .describe("Include N most recently updated nodes from the target space (0-20)."),
       },
+      outputSchema: getWorkspaceOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -177,6 +184,7 @@ export function registerWorkspaceTools(
 
           if (mode === "json") {
             return new ToolReceipt({
+              format: "json",
               space,
               tree: pruneTreeDepth(targetNodes, maxDepth),
               openCommentCounts: Object.fromEntries(commentCounts),
@@ -188,14 +196,9 @@ export function registerWorkspaceTools(
             `${space.id} "${space.name}" (${space.visibility})`,
             ...formatCompactTree(targetNodes, commentCounts, maxDepth),
           ];
-          const textSummary: Record<string, unknown> = {
+          return new ToolReceipt({
+            format: "compact",
             compactTree: lines.join("\n"),
-            ...(recent ? { recent } : {}),
-          };
-          return new ToolReceipt(textSummary, {
-            space,
-            tree: pruneTreeDepth(targetNodes, maxDepth),
-            openCommentCounts: Object.fromEntries(commentCounts),
             ...(recent ? { recent } : {}),
           });
         }
@@ -204,7 +207,7 @@ export function registerWorkspaceTools(
         const spaces = filterSpacesByScope(ctx, allSpaces);
 
         if (mode === "json") {
-          return new ToolReceipt({ spaces });
+          return new ToolReceipt({ format: "json", spaces });
         }
 
         const compactSpaces = spaces
@@ -213,13 +216,11 @@ export function registerWorkspaceTools(
               `${s.id} "${s.name}" (${s.visibility}${s.description ? ` — ${s.description}` : ""})`,
           )
           .join("\n");
-        return new ToolReceipt(
-          {
-            spaces: compactSpaces || "(no accessible spaces)",
-            hint: "Pass spaceId to get_workspace to inspect a project's node tree.",
-          },
-          { spaces },
-        );
+        return new ToolReceipt({
+          format: "compact",
+          compactSpaces: compactSpaces || "(no accessible spaces)",
+          hint: "Pass spaceId (and format: 'json' for structured tree/spaces) to inspect a project.",
+        });
       }),
   );
 
@@ -239,6 +240,7 @@ export function registerWorkspaceTools(
           .describe('Optional filter by node types (e.g. ["doc", "excalidraw"]).'),
         limit: z.number().int().min(1).max(100).optional().describe("Maximum results (1-100)."),
       },
+      outputSchema: searchWorkspaceOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -252,7 +254,7 @@ export function registerWorkspaceTools(
         }
         const rawResults = await services.search.search(ctx, query, { spaceId, types, limit });
         const results = rawResults.filter((item) => isSpaceAllowed(ctx, item.spaceId));
-        return new ToolReceipt({ query, count: results.length, results }, { query, results });
+        return new ToolReceipt({ query, count: results.length, results });
       }),
   );
 
@@ -282,6 +284,7 @@ export function registerWorkspaceTools(
             .optional()
             .describe("Required when action='delete': must match the space name exactly."),
         },
+        outputSchema: manageSpaceOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: true,
@@ -302,7 +305,7 @@ export function registerWorkspaceTools(
               icon,
               description,
             });
-            return new ToolReceipt({ action: "created", space }, { space });
+            return new ToolReceipt({ action: "created", space });
           }
 
           if (!spaceId) {
@@ -317,7 +320,7 @@ export function registerWorkspaceTools(
               icon,
               description,
             });
-            return new ToolReceipt({ action: "updated", space }, { space });
+            return new ToolReceipt({ action: "updated", space });
           }
 
           const existing = await services.spaces.getSpace(ctx, spaceId);
@@ -347,6 +350,7 @@ export function registerWorkspaceTools(
           .optional()
           .describe('Topic to retrieve (defaults to "all").'),
       },
+      outputSchema: getAuthoringGuideOutputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -356,7 +360,7 @@ export function registerWorkspaceTools(
     async ({ topic }) =>
       runTool(async () => {
         const guide = buildAuthoringGuide(topic ?? "all");
-        return new ToolReceipt(guide, guide);
+        return new ToolReceipt(guide);
       }),
   );
 }

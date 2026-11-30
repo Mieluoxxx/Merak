@@ -48,24 +48,31 @@ export class McpNotFoundError extends McpToolError {
 }
 
 export class ToolReceipt {
+  readonly structured: Record<string, unknown>;
+  readonly textPayload: unknown;
+
   constructor(
-    readonly summary: unknown,
-    readonly structured?: Record<string, unknown>,
-  ) {}
+    structured: Record<string, unknown>,
+    opts?: { textPayload?: unknown },
+  ) {
+    this.structured = structured;
+    this.textPayload = opts?.textPayload !== undefined ? opts.textPayload : structured;
+  }
 }
 
 export function toolReceipt(
-  summary: unknown,
-  structured?: Record<string, unknown>,
+  structured: Record<string, unknown>,
+  opts?: { textPayload?: unknown },
 ): CallToolResult {
+  const payload = opts?.textPayload !== undefined ? opts.textPayload : structured;
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify(summary),
+        text: JSON.stringify(payload),
       },
     ],
-    ...(structured ? { structuredContent: structured } : {}),
+    structuredContent: structured,
   };
 }
 
@@ -192,13 +199,10 @@ export function toolError(err: unknown): CallToolResult {
   };
 }
 
-export async function runTool(fn: () => Promise<unknown>): Promise<CallToolResult> {
+export async function runTool(fn: () => Promise<ToolReceipt>): Promise<CallToolResult> {
   try {
     const result = await fn();
-    if (result instanceof ToolReceipt) {
-      return toolReceipt(result.summary, result.structured);
-    }
-    return toolReceipt(result);
+    return toolReceipt(result.structured, { textPayload: result.textPayload });
   } catch (err) {
     return toolError(err);
   }
