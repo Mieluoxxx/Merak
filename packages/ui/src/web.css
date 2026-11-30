@@ -131,15 +131,59 @@
   }
 
   [data-slot="segmented-control"] {
-    padding: 3px;
+    max-inline-size: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* 2px padding + 1px border + 26px item = 32px total, matching default button and menu-trigger height. */
+    padding: 2px;
     background: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.04));
     border-color: var(--ui-border);
+  }
+
+  [data-slot="segmented-control-item"] {
+    height: 26px;
+  }
+
+  [data-slot="segmented-control"]::-webkit-scrollbar,
+  [data-merak-scroll-strip="true"]::-webkit-scrollbar {
+    display: none;
   }
 
   [data-slot="segmented-control-indicator"] {
     background: light-dark(#ffffff, rgba(255, 255, 255, 0.1));
     border-color: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.12));
     box-shadow: light-dark(0 1px 2px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(0, 0, 0, 0.3));
+  }
+
+  :is(
+    [data-slot="input"],
+    [data-slot="textarea"],
+    [data-slot="combobox-input"],
+    [data-slot="autocomplete-input"]
+  ):focus-visible {
+    outline: none;
+    border-color: light-dark(#2383e2, #4e94ec);
+    box-shadow: 0 0 0 3px var(--ui-ring);
+  }
+
+  [data-slot="segmented-control-item"]:focus-visible {
+    outline: 2px solid light-dark(#2383e2, #4e94ec);
+    outline-offset: -2px;
+  }
+
+  [data-merak-radio-card="true"]:has(input:focus-visible) {
+    outline: 2px solid light-dark(#2383e2, #4e94ec);
+    outline-offset: 2px;
+  }
+
+  :is(
+    [data-slot="dialog-backdrop"],
+    [data-slot="alert-dialog-backdrop"],
+    dialog::backdrop
+  ) {
+    overflow: hidden;
+    overscroll-behavior: contain;
   }
 
   :is([data-slot="menu-content"], [data-slot="popover-content"]) {
@@ -184,7 +228,30 @@
     );
   }
 
+  @media (max-width: 639px) {
+    :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
+      padding: 18px 16px;
+      gap: 14px;
+    }
+  }
+
   @media (pointer: coarse) {
+    :is([data-slot="input"], [data-slot="textarea"]) {
+      font-size: max(1rem, 1em);
+      min-block-size: 44px;
+    }
+
+    /* 2px padding + 1px border + 30px item = 36px total, matching adjacent menu triggers on touch screens. */
+    [data-slot="segmented-control-item"] {
+      height: 30px;
+      min-block-size: 30px;
+    }
+
+    [data-slot="menu-trigger"]:not([data-variant="ghost"], [aria-label]) {
+      height: 36px;
+      min-block-size: 36px;
+    }
+
     [data-slot="menu-item"] {
       min-block-size: 44px;
     }
@@ -194,6 +261,27 @@
         [aria-label]
       ) {
       min-block-size: 44px;
+    }
+
+    /* Keep compact inline action buttons visually trim while preserving a >=44px vertical touch target without horizontal overlap. */
+    [data-slot="button"][data-compact-touch="true"],
+    [data-slot="button"][data-compact-icon-touch="true"] {
+      position: relative;
+    }
+
+    [data-slot="button"][data-compact-touch="true"]::after {
+      content: "";
+      position: absolute;
+      inset-block: -6px;
+      inset-inline: 0;
+    }
+
+    /* Square mobile row icon buttons (36x36 with >=6px gap) expand to 44x42 without overlapping neighbors. */
+    [data-slot="button"][data-compact-icon-touch="true"]::after {
+      content: "";
+      position: absolute;
+      inset-block: -4px;
+      inset-inline: -3px;
     }
   }
 

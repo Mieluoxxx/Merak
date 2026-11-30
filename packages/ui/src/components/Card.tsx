@@ -9,6 +9,8 @@ export interface CardProps {
   xstyle?: stylex.StyleXStyles;
 }
 
+const COMPACT_CARD_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   base: {
     borderRadius: radius.lg,
@@ -16,6 +18,7 @@ const styles = stylex.create({
     borderStyle: "solid",
     borderColor: colors.border,
     color: colors.text,
+    minWidth: 0,
   },
   elevated: {
     backgroundColor: colors.bgElevated,
@@ -29,8 +32,18 @@ const styles = stylex.create({
   },
   padNone: { padding: 0 },
   padSm: { padding: space.sm },
-  padMd: { padding: space.lg },
-  padLg: { padding: space.xl },
+  padMd: {
+    padding: {
+      default: space.lg,
+      [COMPACT_CARD_MEDIA]: space.md,
+    },
+  },
+  padLg: {
+    padding: {
+      default: space.xl,
+      [COMPACT_CARD_MEDIA]: space.lg,
+    },
+  },
 });
 
 const VARIANT_MAP = {

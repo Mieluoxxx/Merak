@@ -12,7 +12,6 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
-  Card,
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -42,6 +41,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
+import { useIsMobile } from "../../lib/use-is-mobile.js";
 import {
   createMcpToken,
   deleteMcpToken,
@@ -54,6 +54,8 @@ import { McpSetupGuide } from "./McpSetupGuide.js";
 export interface McpTokensPanelProps {
   spaces?: SpaceDto[];
 }
+
+const MOBILE_MCP_MEDIA = "@media (max-width: 639px)" as const;
 
 const styles = stylex.create({
   root: {
@@ -68,7 +70,7 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
+    gap: space.sm,
     flexWrap: "wrap",
     paddingBottom: space.lg,
     borderBottomWidth: "1px",
@@ -76,23 +78,35 @@ const styles = stylex.create({
     borderBottomColor: colors.borderSubtle,
   },
   headerText: {
-    flex: "1 1 min(320px, 100%)",
+    flex: "1 1 auto",
     minWidth: 0,
   },
   title: {
     margin: 0,
-    fontSize: font.sizeXl,
+    fontSize: {
+      default: font.sizeXl,
+      [MOBILE_MCP_MEDIA]: font.sizeLg,
+    },
     fontWeight: 600,
     letterSpacing: "-0.02em",
+    textWrap: "balance",
   },
   primaryAction: {
-    height: "34px",
-    paddingInline: "14px",
+    minHeight: "34px",
+    paddingInline: "12px",
     fontSize: font.sizeSm,
     borderRadius: radius.md,
     flexShrink: 0,
   },
   revealCard: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.sm,
+    paddingBlock: space.md,
+    paddingInline: space.lg,
+    borderRadius: radius.md,
+    borderWidth: "1px",
+    borderStyle: "solid",
     borderColor: colors.warning,
     backgroundColor: "rgba(217, 119, 6, 0.08)",
   },
@@ -110,13 +124,7 @@ const styles = stylex.create({
     justifyContent: "space-between",
     gap: space.md,
     flexWrap: "wrap",
-    paddingBlock: space.sm,
-    paddingInline: space.md,
-    borderRadius: radius.md,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.border,
-    backgroundColor: colors.bg,
+    paddingTop: space.xs,
     fontFamily: font.mono,
     fontSize: font.sizeSm,
     wordBreak: "break-all",
@@ -167,8 +175,8 @@ const styles = stylex.create({
     color: colors.textSubtle,
   },
   dialogContent: {
-    width: "100%",
-    maxWidth: "480px",
+    width: "min(480px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
   },
   form: {
     display: "flex",
@@ -216,6 +224,116 @@ const styles = stylex.create({
     color: colors.danger,
     fontSize: font.sizeSm,
   },
+  mobileRoot: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.xl,
+    width: "100%",
+    paddingInline: "6px",
+    paddingTop: "2px",
+    paddingBottom: space.xl,
+  },
+  mobileTabControl: {
+    width: "100%",
+  },
+  mobileSection: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.md,
+  },
+  mobileSectionHeader: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  mobileEyebrow: {
+    margin: 0,
+    fontSize: "11px",
+    fontWeight: 600,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+    color: colors.textMuted,
+  },
+  mobileCompactAction: {
+    minHeight: "30px",
+    width: "auto",
+    paddingInline: "10px",
+    fontSize: font.sizeXs,
+    borderRadius: radius.md,
+    flexShrink: 0,
+  },
+  mobileList: {
+    display: "flex",
+    flexDirection: "column",
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: colors.borderSubtle,
+  },
+  mobileRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+    paddingBlock: "12px",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: colors.borderSubtle,
+  },
+  mobileRowText: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "3px",
+    flex: "1 1 auto",
+    minWidth: 0,
+  },
+  mobileRowPrimary: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: space.sm,
+    minWidth: 0,
+    flexWrap: "wrap",
+  },
+  mobileRowTitle: {
+    fontSize: font.sizeSm,
+    fontWeight: 600,
+    color: colors.text,
+    overflowWrap: "anywhere",
+  },
+  mobilePermWrite: {
+    fontSize: "11px",
+    fontWeight: 600,
+    color: colors.warning,
+    flexShrink: 0,
+  },
+  mobilePermRead: {
+    fontSize: "11px",
+    fontWeight: 600,
+    color: colors.accent,
+    flexShrink: 0,
+  },
+  mobileRowSecondary: {
+    fontSize: font.sizeXs,
+    color: colors.textSubtle,
+    lineHeight: 1.45,
+    overflowWrap: "anywhere",
+  },
+  mobileIconBtnDanger: {
+    width: "36px",
+    height: "36px",
+    minHeight: "36px",
+    paddingInline: 0,
+    paddingBlock: 0,
+    justifyContent: "center",
+    color: colors.danger,
+    flexShrink: 0,
+  },
+  quietEmpty: {
+    margin: 0,
+    paddingBlock: space.sm,
+    fontSize: font.sizeSm,
+    color: colors.textSubtle,
+  },
 });
 
 function formatTimestamp(iso: string | null): string {
@@ -258,6 +376,8 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<McpTokenDto | null>(null);
+  const [mobileTab, setMobileTab] = useState<"tokens" | "guide">("tokens");
+  const isMobile = useIsMobile();
 
   const createMutation = useMutation({
     mutationFn: createMcpToken,
@@ -333,129 +453,274 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
 
   const tokens = tokensQuery.data ?? [];
 
+  const openCreateDialog = () => {
+    setFormError(null);
+    setCreateOpen(true);
+  };
+
   return (
-    <section data-slot="merak-mcp-tokens" {...stylex.props(styles.root)}>
-      <div {...stylex.props(styles.header)}>
-        <div {...stylex.props(styles.headerText)}>
-          <h1 {...stylex.props(styles.title)}>MCP Agent Tokens</h1>
-        </div>
+    <section
+      data-slot="merak-mcp-tokens"
+      {...stylex.props(isMobile ? styles.mobileRoot : styles.root)}
+    >
+      {isMobile ? (
+        <>
+          <SegmentedControl<"tokens" | "guide">
+            aria-label="MCP section"
+            value={mobileTab}
+            onValueChange={(next) => {
+              if (next === "tokens" || next === "guide") {
+                setMobileTab(next);
+              }
+            }}
+            {...stylex.props(styles.mobileTabControl)}
+          >
+            <SegmentedControlIndicator />
+            <SegmentedControlItem value="tokens">Tokens</SegmentedControlItem>
+            <SegmentedControlItem value="guide">Setup Guide</SegmentedControlItem>
+          </SegmentedControl>
 
-        <Button
-          type="button"
-          data-variant="solid"
-          {...stylex.props(styles.primaryAction)}
-          onClick={() => {
-            setFormError(null);
-            setCreateOpen(true);
-          }}
-        >
-          <Plus size={15} />
-          <span>New MCP Token</span>
-        </Button>
-      </div>
-
-      {revealedToken ? (
-        <Card padding="md" xstyle={styles.revealCard}>
-          <Stack gap="sm">
-            <div {...stylex.props(styles.revealWarning)}>
-              <AlertTriangle size={16} />
-              <span>
-                Copy &quot;{revealedToken.name}&quot; now — this raw token will only be shown once. Setup commands below are auto-filled until dismissed.
-              </span>
-            </div>
-            <div data-agent-secret="" {...stylex.props(styles.tokenCodeBox)}>
-              <span>{revealedToken.rawToken}</span>
-              <Inline gap="xs">
-                <Button type="button" onClick={() => void handleCopyToken()}>
-                  {copied ? <Check size={14} /> : <Copy size={14} />}
-                  <span>{copied ? "Copied" : "Copy"}</span>
-                </Button>
-                <Button type="button" onClick={() => setRevealedToken(null)}>
-                  Dismiss
-                </Button>
-              </Inline>
-            </div>
-          </Stack>
-        </Card>
-      ) : null}
-
-      {tokensQuery.isLoading ? (
-        <Card padding="md" variant="subtle">
-          Loading MCP tokens...
-        </Card>
-      ) : tokensQuery.isError ? (
-        <Card padding="md" variant="subtle">
-          <Inline gap="sm">
-            <ShieldAlert size={16} />
-            <span>
-              {tokensQuery.error instanceof Error
-                ? tokensQuery.error.message
-                : "Failed to load MCP tokens."}
-            </span>
-          </Inline>
-        </Card>
-      ) : tokens.length === 0 ? (
-        <EmptyState
-          icon={<KeyRound size={22} />}
-          title="No MCP tokens yet"
-          action={
-            <Button
-              data-variant="solid"
-              {...stylex.props(styles.primaryAction)}
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus size={14} />
-              <span>Create First Token</span>
-            </Button>
-          }
-        />
-      ) : (
-        <div {...stylex.props(styles.tokenList)}>
-          {tokens.map((token) => {
-            const scopeLabel =
-              token.scopes.spaceIds === "*"
-                ? "All Spaces (*)"
-                : token.scopes.spaceIds
-                    .map((id) => spaceNameMap.get(id) ?? id)
-                    .join(", ");
-
-            return (
-              <div key={token.id} {...stylex.props(styles.tokenRow)}>
-                <div {...stylex.props(styles.tokenMeta)}>
-                  <Inline gap="sm" wrap>
-                    <span {...stylex.props(styles.tokenName)}>{token.name}</span>
-                    <span {...stylex.props(styles.tokenPrefix)}>{token.prefix}…</span>
-                    <Badge tone={token.scopes.permission === "write" ? "warning" : "accent"}>
-                      {token.scopes.permission}
-                    </Badge>
-                    <Badge tone="neutral">{scopeLabel}</Badge>
-                  </Inline>
-                  <div {...stylex.props(styles.tokenDates)}>
-                    Created: {formatTimestamp(token.createdAt)} · Last used:{" "}
-                    {formatTimestamp(token.lastUsedAt)}
-                    {token.expiresAt ? ` · Expires: ${formatTimestamp(token.expiresAt)}` : ""}
-                  </div>
-                </div>
-
+          {mobileTab === "tokens" ? (
+            <div {...stylex.props(styles.mobileSection)}>
+              <div {...stylex.props(styles.mobileSectionHeader)}>
+                <h2 {...stylex.props(styles.mobileEyebrow)}>
+                  Tokens{tokens.length > 0 ? ` · ${tokens.length}` : ""}
+                </h2>
                 <Button
                   type="button"
-                  data-variant="destructive"
-                  onClick={() => setDeleteTarget(token)}
+                  data-variant="solid"
+                  data-compact-touch="true"
+                  {...stylex.props(styles.mobileCompactAction)}
+                  onClick={openCreateDialog}
                 >
-                  <Trash2 size={14} />
-                  <span>Delete</span>
+                  <Plus size={14} aria-hidden="true" />
+                  <span>New</span>
                 </Button>
               </div>
-            );
-          })}
-        </div>
-      )}
 
-      <McpSetupGuide
-        rawToken={revealedToken?.rawToken}
-        tokenName={revealedToken?.name}
-        hasTokens={tokens.length > 0}
-      />
+              {revealedToken ? (
+                <div {...stylex.props(styles.revealCard)}>
+                  <div {...stylex.props(styles.revealWarning)}>
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <span>Copy &quot;{revealedToken.name}&quot; now — shown once.</span>
+                  </div>
+                  <div data-agent-secret="" {...stylex.props(styles.tokenCodeBox)}>
+                    <span>{revealedToken.rawToken}</span>
+                    <Inline gap="xs">
+                      <Button
+                        type="button"
+                        data-compact-touch="true"
+                        onClick={() => void handleCopyToken()}
+                      >
+                        {copied ? (
+                          <Check size={14} aria-hidden="true" />
+                        ) : (
+                          <Copy size={14} aria-hidden="true" />
+                        )}
+                        <span>{copied ? "Copied" : "Copy"}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        data-variant="ghost"
+                        onClick={() => setRevealedToken(null)}
+                      >
+                        Dismiss
+                      </Button>
+                    </Inline>
+                  </div>
+                </div>
+              ) : null}
+
+              {tokensQuery.isLoading ? (
+                <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
+              ) : tokensQuery.isError ? (
+                <div role="alert" {...stylex.props(styles.errorBanner)}>
+                  <Inline gap="sm">
+                    <ShieldAlert size={16} aria-hidden="true" />
+                    <span>
+                      {tokensQuery.error instanceof Error
+                        ? tokensQuery.error.message
+                        : "Failed to load MCP tokens."}
+                    </span>
+                  </Inline>
+                </div>
+              ) : tokens.length === 0 ? (
+                <p {...stylex.props(styles.quietEmpty)}>No MCP tokens yet.</p>
+              ) : (
+                <div {...stylex.props(styles.mobileList)}>
+                  {tokens.map((token) => {
+                    const scopeLabel =
+                      token.scopes.spaceIds === "*"
+                        ? "All Spaces"
+                        : token.scopes.spaceIds
+                            .map((id) => spaceNameMap.get(id) ?? id)
+                            .join(", ");
+
+                    return (
+                      <div key={token.id} {...stylex.props(styles.mobileRow)}>
+                        <div {...stylex.props(styles.mobileRowText)}>
+                          <div {...stylex.props(styles.mobileRowPrimary)}>
+                            <span {...stylex.props(styles.mobileRowTitle)}>{token.name}</span>
+                            <span
+                              {...stylex.props(
+                                token.scopes.permission === "write"
+                                  ? styles.mobilePermWrite
+                                  : styles.mobilePermRead,
+                              )}
+                            >
+                              {token.scopes.permission}
+                            </span>
+                          </div>
+                          <div {...stylex.props(styles.mobileRowSecondary)}>
+                            {token.prefix}… · {scopeLabel}
+                          </div>
+                        </div>
+
+                        <Button
+                          type="button"
+                          data-variant="ghost"
+                          data-compact-icon-touch="true"
+                          aria-label={`Delete token ${token.name}`}
+                          {...stylex.props(styles.mobileIconBtnDanger)}
+                          onClick={() => setDeleteTarget(token)}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <McpSetupGuide
+              embedded
+              rawToken={revealedToken?.rawToken}
+              tokenName={revealedToken?.name}
+              hasTokens={tokens.length > 0}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <div {...stylex.props(styles.header)}>
+            <div {...stylex.props(styles.headerText)}>
+              <h1 {...stylex.props(styles.title)}>MCP Agent Tokens</h1>
+            </div>
+
+            <Button
+              type="button"
+              data-variant="solid"
+              data-compact-touch="true"
+              {...stylex.props(styles.primaryAction)}
+              onClick={openCreateDialog}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>New Token</span>
+            </Button>
+          </div>
+
+          {revealedToken ? (
+            <div {...stylex.props(styles.revealCard)}>
+              <div {...stylex.props(styles.revealWarning)}>
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>
+                  Copy &quot;{revealedToken.name}&quot; now — shown once only.
+                </span>
+              </div>
+              <div data-agent-secret="" {...stylex.props(styles.tokenCodeBox)}>
+                <span>{revealedToken.rawToken}</span>
+                <Inline gap="xs">
+                  <Button type="button" onClick={() => void handleCopyToken()}>
+                    {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                  </Button>
+                  <Button type="button" data-variant="ghost" onClick={() => setRevealedToken(null)}>
+                    Dismiss
+                  </Button>
+                </Inline>
+              </div>
+            </div>
+          ) : null}
+
+          {tokensQuery.isLoading ? (
+            <p {...stylex.props(styles.tokenDates)}>Loading MCP tokens…</p>
+          ) : tokensQuery.isError ? (
+            <div role="alert" {...stylex.props(styles.errorBanner)}>
+              <Inline gap="sm">
+                <ShieldAlert size={16} aria-hidden="true" />
+                <span>
+                  {tokensQuery.error instanceof Error
+                    ? tokensQuery.error.message
+                    : "Failed to load MCP tokens."}
+                </span>
+              </Inline>
+            </div>
+          ) : tokens.length === 0 ? (
+            <EmptyState
+              icon={<KeyRound size={22} />}
+              title="No MCP tokens yet"
+              action={
+                <Button
+                  data-variant="solid"
+                  {...stylex.props(styles.primaryAction)}
+                  onClick={openCreateDialog}
+                >
+                  <Plus size={14} />
+                  <span>Create First Token</span>
+                </Button>
+              }
+            />
+          ) : (
+            <div {...stylex.props(styles.tokenList)}>
+              {tokens.map((token) => {
+                const scopeLabel =
+                  token.scopes.spaceIds === "*"
+                    ? "All Spaces (*)"
+                    : token.scopes.spaceIds
+                        .map((id) => spaceNameMap.get(id) ?? id)
+                        .join(", ");
+
+                return (
+                  <div key={token.id} {...stylex.props(styles.tokenRow)}>
+                    <div {...stylex.props(styles.tokenMeta)}>
+                      <Inline gap="sm" wrap>
+                        <span {...stylex.props(styles.tokenName)}>{token.name}</span>
+                        <span {...stylex.props(styles.tokenPrefix)}>{token.prefix}…</span>
+                        <Badge tone={token.scopes.permission === "write" ? "warning" : "accent"}>
+                          {token.scopes.permission}
+                        </Badge>
+                        <Badge tone="neutral">{scopeLabel}</Badge>
+                      </Inline>
+                      <div {...stylex.props(styles.tokenDates)}>
+                        Created: {formatTimestamp(token.createdAt)} · Last used:{" "}
+                        {formatTimestamp(token.lastUsedAt)}
+                        {token.expiresAt ? ` · Expires: ${formatTimestamp(token.expiresAt)}` : ""}
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      data-variant="destructive"
+                      data-compact-touch="true"
+                      onClick={() => setDeleteTarget(token)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                      <span>Delete</span>
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <McpSetupGuide
+            rawToken={revealedToken?.rawToken}
+            tokenName={revealedToken?.name}
+            hasTokens={tokens.length > 0}
+          />
+        </>
+      )}
 
       <Dialog open={createOpen} onOpenChange={(nextOpen) => setCreateOpen(nextOpen)}>
         <DialogBackdrop />

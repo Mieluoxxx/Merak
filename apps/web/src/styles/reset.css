@@ -82,7 +82,7 @@
     text-wrap: pretty;
   }
 
-  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  :where(a, button, input, select, textarea, summary, [tabindex]):not([data-slot]):focus-visible {
     outline: 2px solid CanvasText;
     outline-offset: 2px;
   }

@@ -2,7 +2,6 @@ import { API_ROUTES } from "@merak/shared";
 import {
   Badge,
   Button,
-  Card,
   Inline,
   Stack,
   Tabs,
@@ -20,6 +19,8 @@ export interface McpSetupGuideProps {
   rawToken?: string | null;
   tokenName?: string | null;
   hasTokens: boolean;
+  /** Omit section title & top divider when rendered inside the mobile Setup Guide tab. */
+  embedded?: boolean;
 }
 
 type ClientGuideId = "claude-code" | "cursor" | "codex" | "vscode" | "curl";
@@ -67,6 +68,8 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
   return legacyCopy(text);
 }
 
+const MOBILE_GUIDE_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   guideShell: {
     minWidth: 0,
@@ -75,6 +78,16 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: space.lg,
+    paddingTop: space.xl,
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: colors.borderSubtle,
+    minWidth: 0,
+  },
+  cardEmbedded: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.md,
     minWidth: 0,
   },
   header: {
@@ -87,42 +100,39 @@ const styles = stylex.create({
   headerLeft: {
     display: "flex",
     alignItems: "center",
-    gap: space.md,
-    flex: "1 1 320px",
+    gap: space.sm,
+    flex: "1 1 min(260px, 100%)",
     minWidth: 0,
   },
   iconBox: {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    width: "28px",
-    height: "28px",
     flexShrink: 0,
-    borderRadius: radius.md,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.borderSubtle,
-    backgroundColor: colors.bgSubtle,
     color: colors.textMuted,
   },
   title: {
     margin: 0,
-    fontSize: font.sizeLg,
+    fontSize: font.sizeMd,
     fontWeight: 600,
     color: colors.text,
     letterSpacing: "-0.015em",
   },
   stepsStrip: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(min(190px, 100%), 1fr))",
-    gap: space.md,
-    paddingBlock: space.md,
-    paddingInline: space.lg,
-    borderRadius: radius.md,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.borderSubtle,
-    backgroundColor: colors.bgSubtle,
+    display: "flex",
+    flexDirection: {
+      default: "row",
+      [MOBILE_GUIDE_MEDIA]: "column",
+    },
+    flexWrap: "wrap",
+    alignItems: {
+      default: "center",
+      [MOBILE_GUIDE_MEDIA]: "flex-start",
+    },
+    gap: {
+      default: space.md,
+      [MOBILE_GUIDE_MEDIA]: space.sm,
+    },
   },
   stepItem: {
     display: "flex",
@@ -166,9 +176,6 @@ const styles = stylex.create({
     paddingBlock: "8px",
     paddingInline: space.md,
     borderRadius: radius.md,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.borderSubtle,
     backgroundColor: colors.bgSubtle,
   },
   endpointMeta: {
@@ -177,7 +184,7 @@ const styles = stylex.create({
     gap: space.sm,
     flexWrap: "wrap",
     minWidth: 0,
-    flex: "1 1 min(240px, 100%)",
+    flex: "1 1 auto",
   },
   methodPill: {
     display: "inline-flex",
@@ -457,7 +464,12 @@ function CopySnippet({
   );
 }
 
-export function McpSetupGuide({ rawToken, tokenName, hasTokens }: McpSetupGuideProps) {
+export function McpSetupGuide({
+  rawToken,
+  tokenName,
+  hasTokens,
+  embedded = false,
+}: McpSetupGuideProps) {
   const [activeClient, setActiveClient] = useState<ClientGuideId>("claude-code");
   const [minShellHeight, setMinShellHeight] = useState(0);
   const [endpointCopyState, setEndpointCopyState] = useState<CopyState | null>(null);
@@ -585,23 +597,30 @@ export function McpSetupGuide({ rawToken, tokenName, hasTokens }: McpSetupGuideP
       {...stylex.props(styles.guideShell)}
       style={minShellHeight > 0 ? { minBlockSize: `${minShellHeight}px` } : undefined}
     >
-      <div ref={cardWrapRef}>
-        <Card variant="elevated" padding="md" xstyle={styles.card}>
-      <div {...stylex.props(styles.header)}>
-        <div {...stylex.props(styles.headerLeft)}>
-          <span {...stylex.props(styles.iconBox)} aria-hidden="true">
-            <Terminal size={14} />
-          </span>
-          <h2 {...stylex.props(styles.title)}>Quick Start &amp; Client Setup</h2>
-        </div>
-        <Inline gap="xs" wrap>
-          <Badge tone="neutral">Streamable HTTP</Badge>
-          <Badge tone="neutral">Bearer Auth</Badge>
-          {hasLiveToken && tokenName ? (
+      <section ref={cardWrapRef} {...stylex.props(embedded ? styles.cardEmbedded : styles.card)}>
+      {embedded ? (
+        hasLiveToken && tokenName ? (
+          <Inline gap="xs" wrap>
             <Badge tone="success">Auto-filled with &quot;{tokenName}&quot;</Badge>
-          ) : null}
-        </Inline>
-      </div>
+          </Inline>
+        ) : null
+      ) : (
+        <div {...stylex.props(styles.header)}>
+          <div {...stylex.props(styles.headerLeft)}>
+            <span {...stylex.props(styles.iconBox)} aria-hidden="true">
+              <Terminal size={14} />
+            </span>
+            <h2 {...stylex.props(styles.title)}>Quick Start &amp; Client Setup</h2>
+          </div>
+          <Inline gap="xs" wrap>
+            <Badge tone="neutral">Streamable HTTP</Badge>
+            <Badge tone="neutral">Bearer Auth</Badge>
+            {hasLiveToken && tokenName ? (
+              <Badge tone="success">Auto-filled with &quot;{tokenName}&quot;</Badge>
+            ) : null}
+          </Inline>
+        </div>
+      )}
 
       <div {...stylex.props(styles.stepsStrip)}>
         <div {...stylex.props(styles.stepItem)}>
@@ -775,8 +794,7 @@ export function McpSetupGuide({ rawToken, tokenName, hasTokens }: McpSetupGuideP
           </Stack>
         </TabsPanel>
       </Tabs>
-        </Card>
-      </div>
+      </section>
     </div>
   );
 }

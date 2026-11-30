@@ -43,14 +43,33 @@ const styles = stylex.create({
     fontSize: font.sizeXs,
     color: colors.textMuted,
   },
+  actionStrip: {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "nowrap",
+    gap: space.xs,
+    maxWidth: "100%",
+    minWidth: 0,
+    overflowX: "auto",
+    overscrollBehaviorX: "contain",
+    scrollSnapType: "x proximity",
+    scrollbarWidth: "none",
+    paddingBlock: "2px",
+  },
   actionBtn: {
-    height: "28px",
+    height: {
+      default: "28px",
+      "@media (pointer: coarse)": "32px",
+    },
     paddingTop: 0,
     paddingBottom: 0,
     paddingLeft: "10px",
     paddingRight: "10px",
     fontSize: font.sizeXs,
     borderRadius: radius.md,
+    flexShrink: 0,
+    whiteSpace: "nowrap",
+    scrollSnapAlign: "start",
   },
   grid: {
     display: "grid",
@@ -231,13 +250,18 @@ export function FolderView({
         </Inline>
 
         {!readOnly ? (
-          <Inline gap="xs" wrap>
+          <div
+            role="toolbar"
+            aria-label="Create items"
+            data-merak-scroll-strip="true"
+            {...stylex.props(styles.actionStrip)}
+          >
             <Button
               disabled={creatingType !== null}
               onClick={() => void handleCreate("folder")}
               {...stylex.props(styles.actionBtn)}
             >
-              <FolderPlus size={13} />
+              <FolderPlus size={13} aria-hidden="true" />
               <span>Subfolder</span>
             </Button>
             <Button
@@ -245,7 +269,7 @@ export function FolderView({
               onClick={() => void handleCreate("doc")}
               {...stylex.props(styles.actionBtn)}
             >
-              <Plus size={13} />
+              <Plus size={13} aria-hidden="true" />
               <span>Page</span>
             </Button>
             <Button
@@ -253,7 +277,7 @@ export function FolderView({
               onClick={() => void handleCreate("excalidraw")}
               {...stylex.props(styles.actionBtn)}
             >
-              <PenTool size={13} />
+              <PenTool size={13} aria-hidden="true" />
               <span>Whiteboard</span>
             </Button>
             <Button
@@ -261,7 +285,7 @@ export function FolderView({
               onClick={() => void handleCreate("html")}
               {...stylex.props(styles.actionBtn)}
             >
-              <Blocks size={13} />
+              <Blocks size={13} aria-hidden="true" />
               <span>HTML</span>
             </Button>
             <Button
@@ -269,10 +293,10 @@ export function FolderView({
               onClick={() => void handleCreate("canvas")}
               {...stylex.props(styles.actionBtn)}
             >
-              <Network size={13} />
+              <Network size={13} aria-hidden="true" />
               <span>Canvas</span>
             </Button>
-          </Inline>
+          </div>
         ) : null}
       </div>
 

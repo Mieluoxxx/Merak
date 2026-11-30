@@ -333,8 +333,8 @@ const styles = stylex.create({
     color: colors.text,
   },
   dialogContent: {
-    width: "100%",
-    maxWidth: "440px",
+    width: "min(440px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
   },
   dialogFooter: {
     marginTop: "4px",
