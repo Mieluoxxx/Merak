@@ -296,8 +296,8 @@ const styles = stylex.create({
     fontWeight: 500,
   },
   dialogContent: {
-    width: "100%",
-    maxWidth: "400px",
+    width: "min(400px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
   },
   emptyFolderHint: {
     paddingTop: "3px",

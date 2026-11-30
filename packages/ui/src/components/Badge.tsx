@@ -13,6 +13,7 @@ const styles = stylex.create({
     display: "inline-flex",
     alignItems: "center",
     gap: space.xs,
+    maxWidth: "100%",
     paddingBlock: space.xxs,
     paddingInline: space.sm,
     borderRadius: radius.full,

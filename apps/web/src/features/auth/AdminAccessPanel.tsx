@@ -14,7 +14,6 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
-  Card,
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -22,7 +21,6 @@ import {
   DialogTitle,
   EmptyState,
   Field,
-  FieldDescription,
   FieldLabel,
   Inline,
   Input,
@@ -49,8 +47,9 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useActiveOrganization } from "../../lib/auth-client.js";
+import { useIsMobile } from "../../lib/use-is-mobile.js";
 import {
   createAdminBackup,
   createInviteCode,
@@ -66,44 +65,61 @@ import {
   workspaceQueryKeys,
 } from "../api/workspace-api.js";
 
+const MOBILE_ADMIN_MEDIA = "@media (max-width: 639px)" as const;
+const TINY_FORM_MEDIA = "@media (max-width: 359px)" as const;
+const COARSE_POINTER_MEDIA = "@media (pointer: coarse)" as const;
+
 const styles = stylex.create({
   root: {
     display: "flex",
     flexDirection: "column",
-    gap: space.xl,
+    gap: {
+      default: space.xl,
+      [MOBILE_ADMIN_MEDIA]: space.lg,
+    },
     maxWidth: "880px",
     width: "100%",
     marginInline: "auto",
+    paddingBottom: space.lg,
   },
   header: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
+    gap: space.sm,
     flexWrap: "wrap",
-    paddingBottom: space.lg,
-    borderBottomWidth: "1px",
-    borderBottomStyle: "solid",
-    borderBottomColor: colors.borderSubtle,
+  },
+  sectionBlock: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.md,
+    paddingTop: {
+      default: space.xl,
+      [MOBILE_ADMIN_MEDIA]: space.lg,
+    },
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: colors.borderSubtle,
   },
   headerText: {
-    flex: "1 1 min(320px, 100%)",
+    flex: "1 1 auto",
     minWidth: 0,
   },
   title: {
     margin: 0,
-    fontSize: font.sizeXl,
+    fontSize: {
+      default: font.sizeXl,
+      [MOBILE_ADMIN_MEDIA]: font.sizeLg,
+    },
     fontWeight: 600,
     letterSpacing: "-0.02em",
-  },
-  subtitle: {
-    margin: "4px 0 0",
-    fontSize: font.sizeSm,
-    color: colors.textMuted,
+    textWrap: "balance",
   },
   primaryAction: {
-    height: "34px",
-    paddingInline: "14px",
+    minHeight: "34px",
+    width: "auto",
+    justifyContent: "center",
+    paddingInline: "12px",
     fontSize: font.sizeSm,
     borderRadius: radius.md,
     flexShrink: 0,
@@ -112,7 +128,7 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
+    gap: space.sm,
     flexWrap: "wrap",
   },
   sectionTitle: {
@@ -125,9 +141,35 @@ const styles = stylex.create({
     margin: 0,
     fontSize: font.sizeSm,
     color: colors.textMuted,
-    lineHeight: 1.5,
+    lineHeight: 1.55,
   },
-  revealCard: {
+  policySegmented: {
+    width: "100%",
+  },
+  policyOptionLabel: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+    minWidth: 0,
+  },
+  policyOptionIcon: {
+    display: {
+      default: "inline-flex",
+      [TINY_FORM_MEDIA]: "none",
+    },
+    alignItems: "center",
+    flexShrink: 0,
+  },
+  revealBanner: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.sm,
+    paddingBlock: space.md,
+    paddingInline: space.lg,
+    borderRadius: radius.md,
+    borderWidth: "1px",
+    borderStyle: "solid",
     borderColor: colors.accent,
     backgroundColor: colors.accentSubtle,
   },
@@ -135,18 +177,19 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
+    gap: space.sm,
     flexWrap: "wrap",
-    paddingBlock: space.sm,
-    paddingInline: space.md,
-    borderRadius: radius.md,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.border,
-    backgroundColor: colors.bg,
+    paddingTop: space.xs,
     fontFamily: font.mono,
-    fontSize: font.sizeSm,
-    wordBreak: "break-all",
+    fontSize: font.sizeXs,
+    lineHeight: 1.5,
+  },
+  inviteUrlText: {
+    flex: "1 1 min(220px, 100%)",
+    minWidth: 0,
+    overflowWrap: "anywhere",
+    wordBreak: "break-word",
+    color: colors.text,
   },
   list: {
     display: "flex",
@@ -159,10 +202,19 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
+    gap: {
+      default: space.md,
+      [MOBILE_ADMIN_MEDIA]: space.sm,
+    },
     flexWrap: "wrap",
-    paddingBlock: space.md,
-    paddingInline: space.sm,
+    paddingBlock: {
+      default: space.md,
+      [MOBILE_ADMIN_MEDIA]: space.sm,
+    },
+    paddingInline: {
+      default: space.sm,
+      [MOBILE_ADMIN_MEDIA]: "2px",
+    },
     borderBottomWidth: "1px",
     borderBottomStyle: "solid",
     borderBottomColor: colors.borderSubtle,
@@ -177,31 +229,252 @@ const styles = stylex.create({
     flexDirection: "column",
     gap: space.xs,
     minWidth: 0,
-    flex: "1 1 min(300px, 100%)",
+    flex: "1 1 min(260px, 100%)",
+  },
+  rowActions: {
+    width: "auto",
+    flexShrink: 0,
+    flexWrap: "wrap",
+  },
+  rowActionBtn: {
+    flex: "0 0 auto",
+    width: "auto",
+    justifyContent: "center",
+    minHeight: "32px",
+    paddingInline: "10px",
+    fontSize: font.sizeXs,
   },
   codeText: {
     fontFamily: font.mono,
     fontSize: font.sizeMd,
     fontWeight: 600,
     color: colors.text,
+    overflowWrap: "anywhere",
   },
   noteText: {
     fontSize: font.sizeSm,
     color: colors.textMuted,
+    overflowWrap: "break-word",
   },
   datesText: {
     fontSize: font.sizeXs,
+    lineHeight: 1.45,
+    color: colors.textSubtle,
+    overflowWrap: "break-word",
+  },
+  backupSummaryRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.sm,
+    flexWrap: "wrap",
+    fontSize: font.sizeXs,
+    color: colors.textMuted,
+  },
+  backupDetails: {
+    paddingTop: space.xs,
+  },
+  backupDetailsSummary: {
+    cursor: "pointer",
+    fontSize: font.sizeXs,
+    fontWeight: 500,
+    color: colors.textSubtle,
+    paddingBlock: "4px",
+    userSelect: "none",
+  },
+  backupDetailsBody: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.sm,
+    marginTop: space.xs,
+    paddingLeft: space.md,
+    borderLeftWidth: "2px",
+    borderLeftStyle: "solid",
+    borderLeftColor: colors.borderSubtle,
+  },
+  backupMetaItem: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "2px",
+    minWidth: 0,
+  },
+  backupMetaLabel: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    fontSize: "11px",
+    fontWeight: 600,
     color: colors.textSubtle,
   },
+  backupMetaValue: {
+    fontSize: font.sizeXs,
+    lineHeight: 1.45,
+    color: colors.text,
+    overflowWrap: "anywhere",
+  },
+  backupMetaMono: {
+    fontFamily: font.mono,
+  },
   dialogContent: {
-    width: "100%",
-    maxWidth: "480px",
+    width: "min(440px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
+  },
+  confirmDialogContent: {
+    width: "min(420px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
   },
   form: {
     display: "flex",
     flexDirection: "column",
     gap: space.md,
-    marginTop: space.md,
+    marginTop: space.xs,
+  },
+  fieldset: {
+    margin: 0,
+    padding: 0,
+    borderWidth: 0,
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: 0,
+  },
+  legend: {
+    padding: 0,
+    fontSize: font.sizeSm,
+    fontWeight: 500,
+    color: colors.text,
+  },
+  radioCardStack: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  },
+  radioCard: {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    gap: space.sm,
+    paddingBlock: "10px",
+    paddingInline: "12px",
+    minHeight: "44px",
+    borderRadius: radius.md,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: {
+      default: colors.border,
+      ":hover": colors.textSubtle,
+    },
+    backgroundColor: {
+      default: colors.bgSubtle,
+      ":hover": colors.bgHover,
+    },
+    cursor: "pointer",
+    transition: "background-color 140ms ease, border-color 140ms ease",
+  },
+  radioCardChecked: {
+    borderColor: {
+      default: colors.accent,
+      ":hover": colors.accent,
+    },
+    backgroundColor: {
+      default: colors.accentSubtle,
+      ":hover": colors.accentSubtle,
+    },
+  },
+  radioCardDisabled: {
+    opacity: 0.5,
+    cursor: "not-allowed",
+  },
+  nativeRadio: {
+    margin: 0,
+    width: "16px",
+    height: "16px",
+    flexShrink: 0,
+    accentColor: colors.accent,
+    cursor: "inherit",
+  },
+  radioCardBody: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.xs,
+    flexWrap: "wrap",
+    minWidth: 0,
+    flex: "1 1 auto",
+  },
+  radioCardTitle: {
+    fontSize: font.sizeSm,
+    fontWeight: 500,
+    lineHeight: 1.35,
+    color: colors.text,
+    overflowWrap: "break-word",
+  },
+  radioCardTag: {
+    fontSize: font.sizeXs,
+    color: colors.textSubtle,
+  },
+  pillGridTwo: {
+    display: "grid",
+    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+    gap: "6px",
+  },
+  expiryGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+    gap: "6px",
+  },
+  expiryPill: {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: {
+      default: "38px",
+      [COARSE_POINTER_MEDIA]: "44px",
+    },
+    paddingBlock: space.xs,
+    paddingInline: space.xs,
+    borderRadius: radius.md,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: {
+      default: colors.border,
+      ":hover": colors.textSubtle,
+    },
+    backgroundColor: {
+      default: colors.bgSubtle,
+      ":hover": colors.bgHover,
+    },
+    color: colors.textMuted,
+    fontSize: font.sizeSm,
+    fontWeight: 500,
+    textAlign: "center",
+    cursor: "pointer",
+    userSelect: "none",
+    transition: "background-color 140ms ease, border-color 140ms ease, color 140ms ease",
+  },
+  expiryPillChecked: {
+    borderColor: {
+      default: colors.accent,
+      ":hover": colors.accent,
+    },
+    backgroundColor: {
+      default: colors.accentSubtle,
+      ":hover": colors.accentSubtle,
+    },
+    color: colors.text,
+    fontWeight: 600,
+  },
+  visuallyHiddenInput: {
+    position: "absolute",
+    clipPath: "inset(50%)",
+    overflow: "hidden",
+    width: "1px",
+    height: "1px",
+    margin: "-1px",
+    padding: 0,
+    borderWidth: 0,
+    whiteSpace: "nowrap",
   },
   dialogFooter: {
     marginTop: "4px",
@@ -209,7 +482,14 @@ const styles = stylex.create({
     borderTopWidth: "1px",
     borderTopStyle: "solid",
     borderTopColor: colors.borderSubtle,
-    gap: "10px",
+    display: "flex",
+    justifyContent: "flex-end",
+    flexWrap: "wrap",
+    gap: space.sm,
+  },
+  dialogFooterBtn: {
+    justifyContent: "center",
+    width: "auto",
   },
   errorBanner: {
     paddingBlock: space.sm,
@@ -222,27 +502,208 @@ const styles = stylex.create({
     color: colors.danger,
     fontSize: font.sizeSm,
   },
+  quietEmpty: {
+    margin: 0,
+    paddingBlock: space.sm,
+    fontSize: font.sizeSm,
+    color: colors.textSubtle,
+  },
+  mobileRoot: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.xl,
+    width: "100%",
+    paddingInline: "6px",
+    paddingTop: "2px",
+    paddingBottom: space.xl,
+  },
+  mobileSection: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.md,
+  },
+  mobileSectionDivider: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.md,
+    paddingTop: space.xl,
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: colors.borderSubtle,
+  },
+  mobileSectionHeader: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  mobileEyebrow: {
+    margin: 0,
+    fontSize: "11px",
+    fontWeight: 600,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+    color: colors.textMuted,
+  },
+  mobileMutedMeta: {
+    fontSize: font.sizeXs,
+    color: colors.textSubtle,
+  },
+  mobileCompactAction: {
+    minHeight: "30px",
+    width: "auto",
+    paddingInline: "10px",
+    fontSize: font.sizeXs,
+    borderRadius: radius.md,
+    flexShrink: 0,
+  },
+  mobileBanner: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.sm,
+    paddingBlock: space.md,
+    paddingInline: space.md,
+    borderRadius: radius.md,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: colors.accent,
+    backgroundColor: colors.accentSubtle,
+  },
+  mobileBannerCode: {
+    fontFamily: font.mono,
+    fontSize: font.sizeMd,
+    fontWeight: 600,
+    color: colors.text,
+    letterSpacing: "0.02em",
+  },
+  mobileList: {
+    display: "flex",
+    flexDirection: "column",
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: colors.borderSubtle,
+  },
+  mobileRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+    paddingBlock: "12px",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: colors.borderSubtle,
+  },
+  mobileRowText: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "3px",
+    flex: "1 1 auto",
+    minWidth: 0,
+  },
+  mobileRowPrimary: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: space.sm,
+    minWidth: 0,
+    flexWrap: "wrap",
+  },
+  mobileCode: {
+    fontFamily: font.mono,
+    fontSize: font.sizeSm,
+    fontWeight: 600,
+    color: colors.text,
+    overflowWrap: "anywhere",
+  },
+  mobileRowTitle: {
+    fontSize: font.sizeSm,
+    fontWeight: 600,
+    color: colors.text,
+  },
+  mobileRowSecondary: {
+    fontSize: font.sizeXs,
+    color: colors.textSubtle,
+    lineHeight: 1.45,
+    overflowWrap: "break-word",
+  },
+  mobileStatusOk: {
+    fontSize: "11px",
+    fontWeight: 600,
+    color: colors.success,
+    flexShrink: 0,
+  },
+  mobileStatusDanger: {
+    fontSize: "11px",
+    fontWeight: 600,
+    color: colors.danger,
+    flexShrink: 0,
+  },
+  mobileStatusMuted: {
+    fontSize: "11px",
+    fontWeight: 500,
+    color: colors.textSubtle,
+    flexShrink: 0,
+  },
+  mobileIconGroup: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    flexShrink: 0,
+  },
+  mobileIconBtn: {
+    width: "36px",
+    height: "36px",
+    minHeight: "36px",
+    paddingInline: 0,
+    paddingBlock: 0,
+    justifyContent: "center",
+    color: colors.textMuted,
+    flexShrink: 0,
+  },
+  mobileIconBtnDanger: {
+    color: colors.danger,
+  },
+  mobileBackupHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+  },
+  mobileBackupSummary: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "3px",
+    minWidth: 0,
+  },
+  mobileBackupValue: {
+    fontSize: font.sizeSm,
+    fontWeight: 600,
+    color: colors.text,
+  },
 });
 
 const MODE_DESCRIPTIONS: Record<RegistrationMode, string> = {
-  open: "Anyone on the internet can create an account. Not recommended on public networks.",
-  invite_only:
-    "New accounts require a valid invite code or invite link issued by an administrator.",
-  closed: "All public registration is disabled. Only existing accounts can sign in.",
+  open: "Anyone can create an account.",
+  invite_only: "New accounts require an invite code.",
+  closed: "Public sign-up is disabled.",
 };
 
 const EXPIRY_OPTIONS: ReadonlyArray<{ label: string; value: string; hours: number | null }> = [
-  { label: "24 Hours", value: "24", hours: 24 },
-  { label: "7 Days", value: "168", hours: 24 * 7 },
-  { label: "30 Days", value: "720", hours: 24 * 30 },
+  { label: "24h", value: "24", hours: 24 },
+  { label: "7d", value: "168", hours: 24 * 7 },
+  { label: "30d", value: "720", hours: 24 * 30 },
   { label: "Never", value: "never", hours: null },
 ];
 
-function formatTimestamp(iso: string | null): string {
+function formatShortTimestamp(iso: string | null): string {
   if (!iso) return "Never";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString();
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function buildInviteLink(code: string): string {
@@ -299,15 +760,22 @@ export function AdminAccessPanel() {
   const [grantRole, setGrantRole] = useState<InviteGrantRole>("member");
   const [maxUses, setMaxUses] = useState("1");
   const [expiryChoice, setExpiryChoice] = useState("168");
+  const [usesError, setUsesError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [latestCreated, setLatestCreated] = useState<InviteCodeDto | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<InviteCodeDto | null>(null);
   const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupSnapshotDto | null>(null);
+  const [mobileTab, setMobileTab] = useState<"access" | "backups">("access");
+
+  const isMobile = useIsMobile();
+  const formIdPrefix = useId();
+  const maxUsesInputRef = useRef<HTMLInputElement | null>(null);
 
   const canInviteToOrg =
     meQuery.data?.role === "owner" || meQuery.data?.role === "admin";
   const effectiveTargetScope = canInviteToOrg ? targetScope : "personal";
+  const workspaceName = activeOrg.data?.name ?? "Active Workspace";
 
   const modeMutation = useMutation({
     mutationFn: updateRegistrationMode,
@@ -337,6 +805,7 @@ export function AdminAccessPanel() {
       setNote("");
       setMaxUses("1");
       setExpiryChoice("168");
+      setUsesError(null);
       setFormError(null);
       toast.success(`Created invite code ${created.code}`);
     },
@@ -399,13 +868,23 @@ export function AdminAccessPanel() {
     }
   };
 
+  const validateMaxUses = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) return null;
+    return parsed;
+  };
+
   const handleCreateSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
+    setUsesError(null);
 
-    const parsedUses = Number(maxUses);
-    if (!Number.isInteger(parsedUses) || parsedUses < 1 || parsedUses > 1000) {
-      setFormError("Max uses must be an integer between 1 and 1000.");
+    const parsedUses = validateMaxUses(maxUses);
+    if (parsedUses === null) {
+      setUsesError("Enter a whole number between 1 and 1000.");
+      maxUsesInputRef.current?.focus();
       return;
     }
 
@@ -434,259 +913,621 @@ export function AdminAccessPanel() {
   const settings = settingsQuery.data;
   const currentMode = settings?.registrationMode ?? "open";
   const invites = invitesQuery.data ?? [];
+  const activeInviteCount = invites.filter((invite) => getInviteStatus(invite).active).length;
+
+  const openCreateInviteDialog = () => {
+    setFormError(null);
+    setUsesError(null);
+    setCreateOpen(true);
+  };
+
+  const handleRegistrationModeChange = (next: RegistrationMode | null) => {
+    if (
+      (next === "open" || next === "invite_only" || next === "closed") &&
+      next !== currentMode &&
+      !modeMutation.isPending
+    ) {
+      modeMutation.mutate(next);
+    }
+  };
+
+  const handleDownloadSnapshot = (snapshot: BackupSnapshotDto) => {
+    const anchor = document.createElement("a");
+    anchor.href = API_ROUTES.adminBackupDownload(snapshot.id);
+    anchor.download = `merak-${snapshot.id}.db`;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  };
 
   return (
-    <div data-slot="merak-admin-access-panel" {...stylex.props(styles.root)}>
-      <div {...stylex.props(styles.header)}>
-        <div {...stylex.props(styles.headerText)}>
-          <h2 {...stylex.props(styles.title)}>Admin &amp; Backups</h2>
-          <p {...stylex.props(styles.subtitle)}>
-            Control registration access, issue invite codes, and manage verified database backups.
-          </p>
-        </div>
-
-        <Button
-          type="button"
-          data-variant="solid"
-          {...stylex.props(styles.primaryAction)}
-          onClick={() => {
-            setFormError(null);
-            setCreateOpen(true);
-          }}
-        >
-          <Plus size={15} />
-          <span>New Invite Code</span>
-        </Button>
-      </div>
-
-      <Card padding="lg" variant="bordered">
-        <Stack gap="md">
-          <div {...stylex.props(styles.sectionTitleRow)}>
-            <Inline gap="sm">
-              <ShieldCheck size={18} />
-              <h3 {...stylex.props(styles.sectionTitle)}>Registration Policy</h3>
-              <Badge
-                tone={
-                  currentMode === "open"
-                    ? "warning"
-                    : currentMode === "invite_only"
-                      ? "success"
-                      : "neutral"
-                }
-              >
-                {currentMode === "open"
-                  ? "Open"
-                  : currentMode === "invite_only"
-                    ? "Invite Only"
-                    : "Closed"}
-              </Badge>
-            </Inline>
-
-            {settings ? (
-              <Badge tone="neutral">{settings.userCount} users registered</Badge>
-            ) : null}
-          </div>
-
-          <SegmentedControl<RegistrationMode>
-            value={currentMode}
+    <div
+      data-slot="merak-admin-access-panel"
+      {...stylex.props(isMobile ? styles.mobileRoot : styles.root)}
+    >
+      {isMobile ? (
+        <>
+          <SegmentedControl<"access" | "backups">
+            aria-label="Admin section"
+            value={mobileTab}
             onValueChange={(next) => {
-              if (
-                (next === "open" || next === "invite_only" || next === "closed") &&
-                next !== currentMode &&
-                !modeMutation.isPending
-              ) {
-                modeMutation.mutate(next);
+              if (next === "access" || next === "backups") {
+                setMobileTab(next);
               }
             }}
+            {...stylex.props(styles.policySegmented)}
           >
             <SegmentedControlIndicator />
-            <SegmentedControlItem value="open">
-              <Inline gap="xs">
-                <Unlock size={13} />
-                <span>Open</span>
-              </Inline>
-            </SegmentedControlItem>
-            <SegmentedControlItem value="invite_only">
-              <Inline gap="xs">
-                <Ticket size={13} />
-                <span>Invite Only</span>
-              </Inline>
-            </SegmentedControlItem>
-            <SegmentedControlItem value="closed">
-              <Inline gap="xs">
-                <Lock size={13} />
-                <span>Closed</span>
-              </Inline>
-            </SegmentedControlItem>
+            <SegmentedControlItem value="access">Access</SegmentedControlItem>
+            <SegmentedControlItem value="backups">Backups</SegmentedControlItem>
           </SegmentedControl>
 
-          <p {...stylex.props(styles.sectionDesc)}>{MODE_DESCRIPTIONS[currentMode]}</p>
-        </Stack>
-      </Card>
+          {mobileTab === "access" ? (
+            <>
+              <section {...stylex.props(styles.mobileSection)}>
+                <div {...stylex.props(styles.mobileSectionHeader)}>
+                  <h3 {...stylex.props(styles.mobileEyebrow)}>Registration</h3>
+                  {settings ? (
+                    <span {...stylex.props(styles.mobileMutedMeta)}>
+                      {settings.userCount} users
+                    </span>
+                  ) : null}
+                </div>
 
-      {latestCreated ? (
-        <Card padding="md" variant="bordered" {...stylex.props(styles.revealCard)}>
-          <Stack gap="sm">
-            <div {...stylex.props(styles.sectionTitleRow)}>
-              <Inline gap="xs">
-                <Ticket size={16} />
-                <strong>Invite Ready to Share</strong>
-                {latestCreated.note ? <span>({latestCreated.note})</span> : null}
-              </Inline>
-              <Button
-                type="button"
-                data-variant="ghost"
-                onClick={() => setLatestCreated(null)}
-              >
-                Dismiss
-              </Button>
-            </div>
-
-            <div {...stylex.props(styles.codeBox)}>
-              <span>{buildInviteLink(latestCreated.code)}</span>
-              <Inline gap="xs">
-                <Button
-                  type="button"
-                  onClick={() =>
-                    void handleCopyText(
-                      `latest-code:${latestCreated.id}`,
-                      latestCreated.code,
-                      "invite code",
-                    )
-                  }
+                <SegmentedControl<RegistrationMode>
+                  aria-label="Registration policy"
+                  value={currentMode}
+                  onValueChange={handleRegistrationModeChange}
+                  {...stylex.props(styles.policySegmented)}
                 >
-                  {copiedId === `latest-code:${latestCreated.id}` ? (
-                    <Check size={14} />
-                  ) : (
-                    <Copy size={14} />
-                  )}
-                  <span>{latestCreated.code}</span>
-                </Button>
+                  <SegmentedControlIndicator />
+                  <SegmentedControlItem value="open">Open</SegmentedControlItem>
+                  <SegmentedControlItem value="invite_only">Invite Only</SegmentedControlItem>
+                  <SegmentedControlItem value="closed">Closed</SegmentedControlItem>
+                </SegmentedControl>
+
+                <p {...stylex.props(styles.sectionDesc)}>{MODE_DESCRIPTIONS[currentMode]}</p>
+              </section>
+
+              <section {...stylex.props(styles.mobileSectionDivider)}>
+                <div {...stylex.props(styles.mobileSectionHeader)}>
+                  <h3 {...stylex.props(styles.mobileEyebrow)}>
+                    Invite Codes{activeInviteCount > 0 ? ` · ${activeInviteCount}` : ""}
+                  </h3>
+                  <Button
+                    type="button"
+                    data-variant="solid"
+                    data-compact-touch="true"
+                    {...stylex.props(styles.mobileCompactAction)}
+                    onClick={openCreateInviteDialog}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>New</span>
+                  </Button>
+                </div>
+
+                {latestCreated ? (
+                  <div {...stylex.props(styles.mobileBanner)}>
+                    <div {...stylex.props(styles.mobileSectionHeader)}>
+                      <strong>Invite Ready</strong>
+                      <Button
+                        type="button"
+                        data-variant="ghost"
+                        onClick={() => setLatestCreated(null)}
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                    <div {...stylex.props(styles.mobileBannerCode)}>{latestCreated.code}</div>
+                    <Inline gap="xs" wrap>
+                      <Button
+                        type="button"
+                        data-variant="solid"
+                        data-compact-touch="true"
+                        {...stylex.props(styles.rowActionBtn)}
+                        onClick={() =>
+                          void handleCopyText(
+                            `latest-link:${latestCreated.id}`,
+                            buildInviteLink(latestCreated.code),
+                            "invite link",
+                          )
+                        }
+                      >
+                        {copiedId === `latest-link:${latestCreated.id}` ? (
+                          <Check size={14} aria-hidden="true" />
+                        ) : (
+                          <Link2 size={14} aria-hidden="true" />
+                        )}
+                        <span>Copy Link</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        data-compact-touch="true"
+                        {...stylex.props(styles.rowActionBtn)}
+                        onClick={() =>
+                          void handleCopyText(
+                            `latest-code:${latestCreated.id}`,
+                            latestCreated.code,
+                            "invite code",
+                          )
+                        }
+                      >
+                        {copiedId === `latest-code:${latestCreated.id}` ? (
+                          <Check size={14} aria-hidden="true" />
+                        ) : (
+                          <Copy size={14} aria-hidden="true" />
+                        )}
+                        <span>Copy Code</span>
+                      </Button>
+                    </Inline>
+                  </div>
+                ) : null}
+
+                {invitesQuery.isLoading ? (
+                  <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
+                ) : invites.length === 0 ? (
+                  <p {...stylex.props(styles.quietEmpty)}>No invite codes yet.</p>
+                ) : (
+                  <div {...stylex.props(styles.mobileList)}>
+                    {invites.map((invite) => {
+                      const status = getInviteStatus(invite);
+                      const scopeText = invite.grantOrgId
+                        ? (invite.grantOrgName ?? "Workspace")
+                        : "Personal";
+
+                      return (
+                        <div key={invite.id} {...stylex.props(styles.mobileRow)}>
+                          <div {...stylex.props(styles.mobileRowText)}>
+                            <div {...stylex.props(styles.mobileRowPrimary)}>
+                              <span {...stylex.props(styles.mobileCode)}>{invite.code}</span>
+                              <span
+                                {...stylex.props(
+                                  status.tone === "success"
+                                    ? styles.mobileStatusOk
+                                    : styles.mobileStatusMuted,
+                                )}
+                              >
+                                {status.label}
+                              </span>
+                            </div>
+                            <div {...stylex.props(styles.mobileRowSecondary)}>
+                              {invite.usedCount}/{invite.maxUses} · {scopeText} · Exp{" "}
+                              {formatShortTimestamp(invite.expiresAt)}
+                              {invite.note ? ` · ${invite.note}` : ""}
+                            </div>
+                          </div>
+
+                          <div {...stylex.props(styles.mobileIconGroup)}>
+                            <Button
+                              type="button"
+                              data-variant="ghost"
+                              data-compact-icon-touch="true"
+                              aria-label={`Copy invite link for ${invite.code}`}
+                              {...stylex.props(styles.mobileIconBtn)}
+                              onClick={() =>
+                                void handleCopyText(
+                                  `link:${invite.id}`,
+                                  buildInviteLink(invite.code),
+                                  "invite link",
+                                )
+                              }
+                            >
+                              {copiedId === `link:${invite.id}` ? (
+                                <Check size={15} aria-hidden="true" />
+                              ) : (
+                                <Link2 size={15} aria-hidden="true" />
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              data-variant="ghost"
+                              data-compact-icon-touch="true"
+                              aria-label={`Copy invite code ${invite.code}`}
+                              {...stylex.props(styles.mobileIconBtn)}
+                              onClick={() =>
+                                void handleCopyText(
+                                  `code:${invite.id}`,
+                                  invite.code,
+                                  "invite code",
+                                )
+                              }
+                            >
+                              {copiedId === `code:${invite.id}` ? (
+                                <Check size={15} aria-hidden="true" />
+                              ) : (
+                                <Copy size={15} aria-hidden="true" />
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              data-variant="ghost"
+                              data-compact-icon-touch="true"
+                              aria-label={`Delete invite ${invite.code}`}
+                              {...stylex.props(styles.mobileIconBtn, styles.mobileIconBtnDanger)}
+                              onClick={() => setDeleteTarget(invite)}
+                            >
+                              <Trash2 size={15} aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </>
+          ) : (
+            <section {...stylex.props(styles.mobileSection)}>
+              <div {...stylex.props(styles.mobileBackupHead)}>
+                <div {...stylex.props(styles.mobileBackupSummary)}>
+                  <h3 {...stylex.props(styles.mobileEyebrow)}>Backups</h3>
+                  {backupsQuery.data ? (
+                    <>
+                      <span {...stylex.props(styles.mobileBackupValue)}>
+                        {backupsQuery.data.enabled
+                          ? `Auto every ${backupsQuery.data.intervalHours}h`
+                          : "Manual only"}
+                      </span>
+                      <span {...stylex.props(styles.mobileRowSecondary)}>
+                        {backupsQuery.data.mediaArchiveFiles} media (
+                        {formatBytes(backupsQuery.data.mediaArchiveBytes)})
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+
                 <Button
                   type="button"
                   data-variant="solid"
-                  onClick={() =>
-                    void handleCopyText(
-                      `latest-link:${latestCreated.id}`,
-                      buildInviteLink(latestCreated.code),
-                      "invite link",
-                    )
-                  }
+                  data-compact-touch="true"
+                  disabled={createBackupMutation.isPending || backupsQuery.data?.running}
+                  {...stylex.props(styles.mobileCompactAction)}
+                  onClick={() => createBackupMutation.mutate()}
                 >
-                  {copiedId === `latest-link:${latestCreated.id}` ? (
-                    <Check size={14} />
-                  ) : (
-                    <Link2 size={14} />
-                  )}
-                  <span>Copy Link</span>
+                  <DatabaseBackup size={14} aria-hidden="true" />
+                  <span>
+                    {createBackupMutation.isPending || backupsQuery.data?.running
+                      ? "Backing up..."
+                      : "Backup Now"}
+                  </span>
                 </Button>
-              </Inline>
-            </div>
-          </Stack>
-        </Card>
-      ) : null}
+              </div>
 
-      {invitesQuery.isLoading ? (
-        <div>Loading invite codes...</div>
-      ) : invites.length === 0 ? (
-        <EmptyState
-          icon={<Ticket size={22} />}
-          title="No invite codes yet"
-          description="Generate single-use or multi-use invite codes to onboard trusted collaborators."
-          action={
+              {backupsQuery.data?.lastError ? (
+                <div role="alert" {...stylex.props(styles.errorBanner)}>
+                  Last backup error: {backupsQuery.data.lastError}
+                </div>
+              ) : null}
+
+              {backupsQuery.isLoading ? (
+                <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
+              ) : !backupsQuery.data || backupsQuery.data.snapshots.length === 0 ? (
+                <p {...stylex.props(styles.quietEmpty)}>No snapshots yet.</p>
+              ) : (
+                <div {...stylex.props(styles.mobileList)}>
+                  {backupsQuery.data.snapshots.map((snapshot) => (
+                    <div key={snapshot.id} {...stylex.props(styles.mobileRow)}>
+                      <div {...stylex.props(styles.mobileRowText)}>
+                        <div {...stylex.props(styles.mobileRowPrimary)}>
+                          <span {...stylex.props(styles.mobileRowTitle)}>
+                            {formatShortTimestamp(snapshot.createdAt)}
+                          </span>
+                          <span
+                            {...stylex.props(
+                              snapshot.integrityOk
+                                ? styles.mobileStatusOk
+                                : styles.mobileStatusDanger,
+                            )}
+                          >
+                            {snapshot.integrityOk ? "OK" : "Failed"}
+                          </span>
+                        </div>
+                        <div {...stylex.props(styles.mobileRowSecondary)}>
+                          {snapshot.trigger} · {formatBytes(snapshot.dbBytes)} ·{" "}
+                          {shortHash(snapshot.dbSha256, 8)}
+                        </div>
+                      </div>
+
+                      <div {...stylex.props(styles.mobileIconGroup)}>
+                        <Button
+                          type="button"
+                          data-variant="ghost"
+                          data-compact-icon-touch="true"
+                          aria-label={`Download snapshot ${snapshot.id}`}
+                          {...stylex.props(styles.mobileIconBtn)}
+                          onClick={() => handleDownloadSnapshot(snapshot)}
+                        >
+                          <Download size={15} aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          data-variant="ghost"
+                          data-compact-icon-touch="true"
+                          aria-label={`Delete snapshot ${snapshot.id}`}
+                          {...stylex.props(styles.mobileIconBtn, styles.mobileIconBtnDanger)}
+                          onClick={() => setDeleteBackupTarget(snapshot)}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {backupsQuery.data ? (
+                <details {...stylex.props(styles.backupDetails)}>
+                  <summary {...stylex.props(styles.backupDetailsSummary)}>
+                    Storage &amp; restore command
+                  </summary>
+                  <div {...stylex.props(styles.backupDetailsBody)}>
+                    <div {...stylex.props(styles.backupMetaItem)}>
+                      <span {...stylex.props(styles.backupMetaLabel)}>
+                        <HardDrive size={12} aria-hidden="true" />
+                        <span>Directory</span>
+                      </span>
+                      <span {...stylex.props(styles.backupMetaValue, styles.backupMetaMono)}>
+                        {backupsQuery.data.backupDir}
+                      </span>
+                    </div>
+                    <div {...stylex.props(styles.backupMetaItem)}>
+                      <span {...stylex.props(styles.backupMetaLabel)}>Restore</span>
+                      <code {...stylex.props(styles.backupMetaValue, styles.backupMetaMono)}>
+                        pnpm backup:restore -- &lt;snapshot-id&gt;
+                      </code>
+                    </div>
+                  </div>
+                </details>
+              ) : null}
+            </section>
+          )}
+        </>
+      ) : (
+        <>
+          <div {...stylex.props(styles.header)}>
+            <div {...stylex.props(styles.headerText)}>
+              <h2 {...stylex.props(styles.title)}>Admin &amp; Backups</h2>
+            </div>
+
             <Button
               type="button"
               data-variant="solid"
-              onClick={() => {
-                setFormError(null);
-                setCreateOpen(true);
-              }}
+              data-compact-touch="true"
+              {...stylex.props(styles.primaryAction)}
+              onClick={openCreateInviteDialog}
             >
-              <Plus size={14} />
-              <span>Create Invite Code</span>
+              <Plus size={15} aria-hidden="true" />
+              <span>New Invite</span>
             </Button>
-          }
-        />
-      ) : (
-        <div {...stylex.props(styles.list)}>
-          {invites.map((invite) => {
-            const status = getInviteStatus(invite);
-            const scopeLabel = invite.grantOrgId
-              ? `Joins ${invite.grantOrgName ?? "Workspace"} (${invite.grantRole})`
-              : "Creates personal workspace";
+          </div>
 
-            return (
-              <div key={invite.id} {...stylex.props(styles.row)}>
-                <div {...stylex.props(styles.rowMeta)}>
-                  <Inline gap="sm" wrap>
-                    <span {...stylex.props(styles.codeText)}>{invite.code}</span>
-                    <Badge tone={status.tone}>{status.label}</Badge>
-                    <Badge tone="neutral">
-                      {invite.usedCount}/{invite.maxUses} used
-                    </Badge>
-                    <Badge tone="neutral">{scopeLabel}</Badge>
-                  </Inline>
-                  {invite.note ? (
-                    <div {...stylex.props(styles.noteText)}>{invite.note}</div>
-                  ) : null}
-                  <div {...stylex.props(styles.datesText)}>
-                    Created: {formatTimestamp(invite.createdAt)} · Expires:{" "}
-                    {formatTimestamp(invite.expiresAt)}
-                  </div>
-                </div>
+          <section {...stylex.props(styles.sectionBlock)}>
+            <div {...stylex.props(styles.sectionTitleRow)}>
+              <Inline gap="sm" wrap>
+                <ShieldCheck size={17} aria-hidden="true" />
+                <h3 {...stylex.props(styles.sectionTitle)}>Registration</h3>
+              </Inline>
 
-                <Inline gap="xs">
-                  <Button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyText(
-                        `code:${invite.id}`,
-                        invite.code,
-                        "invite code",
-                      )
-                    }
-                  >
-                    {copiedId === `code:${invite.id}` ? (
-                      <Check size={14} />
-                    ) : (
-                      <Copy size={14} />
-                    )}
-                    <span>Code</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyText(
-                        `link:${invite.id}`,
-                        buildInviteLink(invite.code),
-                        "invite link",
-                      )
-                    }
-                  >
-                    {copiedId === `link:${invite.id}` ? (
-                      <Check size={14} />
-                    ) : (
-                      <Link2 size={14} />
-                    )}
-                    <span>Link</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    data-variant="destructive"
-                    aria-label={`Delete invite ${invite.code}`}
-                    onClick={() => setDeleteTarget(invite)}
-                  >
-                    <Trash2 size={14} />
-                    <span>Delete</span>
-                  </Button>
-                </Inline>
-              </div>
-            );
-          })}
+              {settings ? (
+                <Badge tone="neutral">{settings.userCount} users</Badge>
+              ) : null}
+            </div>
+
+            <SegmentedControl<RegistrationMode>
+              aria-label="Registration policy"
+              value={currentMode}
+              onValueChange={handleRegistrationModeChange}
+              {...stylex.props(styles.policySegmented)}
+            >
+          <SegmentedControlIndicator />
+          <SegmentedControlItem value="open">
+            <span {...stylex.props(styles.policyOptionLabel)}>
+              <span {...stylex.props(styles.policyOptionIcon)} aria-hidden="true">
+                <Unlock size={13} />
+              </span>
+              <span>Open</span>
+            </span>
+          </SegmentedControlItem>
+          <SegmentedControlItem value="invite_only">
+            <span {...stylex.props(styles.policyOptionLabel)}>
+              <span {...stylex.props(styles.policyOptionIcon)} aria-hidden="true">
+                <Ticket size={13} />
+              </span>
+              <span>Invite Only</span>
+            </span>
+          </SegmentedControlItem>
+          <SegmentedControlItem value="closed">
+            <span {...stylex.props(styles.policyOptionLabel)}>
+              <span {...stylex.props(styles.policyOptionIcon)} aria-hidden="true">
+                <Lock size={13} />
+              </span>
+              <span>Closed</span>
+            </span>
+          </SegmentedControlItem>
+        </SegmentedControl>
+
+        <p {...stylex.props(styles.sectionDesc)}>{MODE_DESCRIPTIONS[currentMode]}</p>
+      </section>
+
+      {latestCreated ? (
+        <div {...stylex.props(styles.revealBanner)}>
+          <div {...stylex.props(styles.sectionTitleRow)}>
+            <Inline gap="xs" wrap>
+              <Ticket size={15} aria-hidden="true" />
+              <strong>Invite Ready</strong>
+              {latestCreated.note ? <span>· {latestCreated.note}</span> : null}
+            </Inline>
+            <Button
+              type="button"
+              data-variant="ghost"
+              onClick={() => setLatestCreated(null)}
+            >
+              Dismiss
+            </Button>
+          </div>
+
+          <div {...stylex.props(styles.codeBox)}>
+            <span {...stylex.props(styles.inviteUrlText)}>
+              {buildInviteLink(latestCreated.code)}
+            </span>
+            <Inline gap="xs" wrap xstyle={styles.rowActions}>
+              <Button
+                type="button"
+                data-compact-touch="true"
+                {...stylex.props(styles.rowActionBtn)}
+                onClick={() =>
+                  void handleCopyText(
+                    `latest-code:${latestCreated.id}`,
+                    latestCreated.code,
+                    "invite code",
+                  )
+                }
+              >
+                {copiedId === `latest-code:${latestCreated.id}` ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Copy size={14} aria-hidden="true" />
+                )}
+                <span>{latestCreated.code}</span>
+              </Button>
+              <Button
+                type="button"
+                data-variant="solid"
+                data-compact-touch="true"
+                {...stylex.props(styles.rowActionBtn)}
+                onClick={() =>
+                  void handleCopyText(
+                    `latest-link:${latestCreated.id}`,
+                    buildInviteLink(latestCreated.code),
+                    "invite link",
+                  )
+                }
+              >
+                {copiedId === `latest-link:${latestCreated.id}` ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Link2 size={14} aria-hidden="true" />
+                )}
+                <span>Copy Link</span>
+              </Button>
+            </Inline>
+          </div>
         </div>
+      ) : null}
+
+      <section {...stylex.props(styles.sectionBlock)}>
+        <div {...stylex.props(styles.sectionTitleRow)}>
+          <Inline gap="sm" wrap>
+            <Ticket size={17} aria-hidden="true" />
+            <h3 {...stylex.props(styles.sectionTitle)}>Invite Codes</h3>
+          </Inline>
+          {invites.length > 0 ? (
+            <Badge tone={activeInviteCount > 0 ? "success" : "neutral"}>
+              {activeInviteCount} active
+            </Badge>
+          ) : null}
+        </div>
+
+        {invitesQuery.isLoading ? (
+          <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
+        ) : invites.length === 0 ? (
+          <p {...stylex.props(styles.quietEmpty)}>No invite codes yet.</p>
+        ) : (
+          <div {...stylex.props(styles.list)}>
+            {invites.map((invite) => {
+              const status = getInviteStatus(invite);
+              const scopeText = invite.grantOrgId
+                ? `${invite.grantOrgName ?? "Workspace"} (${invite.grantRole})`
+                : "Personal workspace";
+
+              return (
+                <div key={invite.id} {...stylex.props(styles.row)}>
+                  <div {...stylex.props(styles.rowMeta)}>
+                    <Inline gap="sm" wrap>
+                      <span {...stylex.props(styles.codeText)}>{invite.code}</span>
+                      <Badge tone={status.tone}>{status.label}</Badge>
+                      <Badge tone="neutral">
+                        {invite.usedCount}/{invite.maxUses}
+                      </Badge>
+                    </Inline>
+                    {invite.note ? (
+                      <div {...stylex.props(styles.noteText)}>{invite.note}</div>
+                    ) : null}
+                    <div {...stylex.props(styles.datesText)}>
+                      {scopeText} · Expires {formatShortTimestamp(invite.expiresAt)}
+                    </div>
+                  </div>
+
+                  <Inline gap="xs" wrap xstyle={styles.rowActions}>
+                    <Button
+                      type="button"
+                      data-compact-touch="true"
+                      {...stylex.props(styles.rowActionBtn)}
+                      onClick={() =>
+                        void handleCopyText(
+                          `code:${invite.id}`,
+                          invite.code,
+                          "invite code",
+                        )
+                      }
+                    >
+                      {copiedId === `code:${invite.id}` ? (
+                        <Check size={14} aria-hidden="true" />
+                      ) : (
+                        <Copy size={14} aria-hidden="true" />
+                      )}
+                      <span>Code</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      data-compact-touch="true"
+                      {...stylex.props(styles.rowActionBtn)}
+                      onClick={() =>
+                        void handleCopyText(
+                          `link:${invite.id}`,
+                          buildInviteLink(invite.code),
+                          "invite link",
+                        )
+                      }
+                    >
+                      {copiedId === `link:${invite.id}` ? (
+                        <Check size={14} aria-hidden="true" />
+                      ) : (
+                        <Link2 size={14} aria-hidden="true" />
+                      )}
+                      <span>Link</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      data-variant="destructive"
+                      data-compact-touch="true"
+                      aria-label={`Delete invite ${invite.code}`}
+                      {...stylex.props(styles.rowActionBtn)}
+                      onClick={() => setDeleteTarget(invite)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                      <span>Delete</span>
+                    </Button>
+                  </Inline>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+        </>
       )}
 
-      <Dialog open={createOpen} onOpenChange={(nextOpen) => setCreateOpen(nextOpen)}>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(nextOpen) => {
+          setCreateOpen(nextOpen);
+          if (!nextOpen) {
+            setUsesError(null);
+            setFormError(null);
+          }
+        }}
+      >
         <DialogBackdrop />
         <DialogContent {...stylex.props(styles.dialogContent)}>
           <DialogTitle>New Invite Code</DialogTitle>
@@ -694,90 +1535,173 @@ export function AdminAccessPanel() {
           <form onSubmit={handleCreateSubmit} {...stylex.props(styles.form)} noValidate>
             <Stack gap="md">
               <Field name="invite-note">
-                <FieldLabel>Note (Optional)</FieldLabel>
+                <FieldLabel>Note</FieldLabel>
                 <Input
                   type="text"
-                  placeholder="e.g. For Alex / design review"
+                  placeholder="Optional (e.g. Alex / design review)"
+                  maxLength={120}
+                  enterKeyHint="next"
                   value={note}
                   onValueChange={(val) => setNote(val)}
                 />
               </Field>
 
-              <Field name="invite-destination">
-                <FieldLabel>Destination</FieldLabel>
-                <SegmentedControl<"active_org" | "personal">
-                  value={effectiveTargetScope}
-                  onValueChange={(val) => {
-                    if (val === "active_org" && canInviteToOrg) {
-                      setTargetScope("active_org");
-                    } else if (val === "personal") {
-                      setTargetScope("personal");
-                    }
-                  }}
-                >
-                  <SegmentedControlIndicator />
-                  <SegmentedControlItem value="active_org" disabled={!canInviteToOrg}>
-                    Join {activeOrg.data?.name ?? "Active Workspace"}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="personal">
-                    New Personal Workspace
-                  </SegmentedControlItem>
-                </SegmentedControl>
-                <FieldDescription>
-                  {effectiveTargetScope === "active_org"
-                    ? "Invitee joins this workspace directly with access to its Shared projects."
-                    : "Invitee receives their own isolated personal workspace."}
-                </FieldDescription>
-              </Field>
+              <fieldset {...stylex.props(styles.fieldset)}>
+                <legend {...stylex.props(styles.legend)}>Destination</legend>
+                <div {...stylex.props(styles.radioCardStack)}>
+                  <label
+                    data-merak-radio-card="true"
+                    {...stylex.props(
+                      styles.radioCard,
+                      effectiveTargetScope === "active_org" && styles.radioCardChecked,
+                      !canInviteToOrg && styles.radioCardDisabled,
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name={`${formIdPrefix}-destination`}
+                      value="active_org"
+                      checked={effectiveTargetScope === "active_org"}
+                      disabled={!canInviteToOrg}
+                      onChange={() => {
+                        if (canInviteToOrg) setTargetScope("active_org");
+                      }}
+                      {...stylex.props(styles.nativeRadio)}
+                    />
+                    <span {...stylex.props(styles.radioCardBody)}>
+                      <span {...stylex.props(styles.radioCardTitle)}>
+                        Join {workspaceName}
+                      </span>
+                      {!canInviteToOrg ? (
+                        <span {...stylex.props(styles.radioCardTag)}>Admin only</span>
+                      ) : null}
+                    </span>
+                  </label>
+
+                  <label
+                    data-merak-radio-card="true"
+                    {...stylex.props(
+                      styles.radioCard,
+                      effectiveTargetScope === "personal" && styles.radioCardChecked,
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name={`${formIdPrefix}-destination`}
+                      value="personal"
+                      checked={effectiveTargetScope === "personal"}
+                      onChange={() => setTargetScope("personal")}
+                      {...stylex.props(styles.nativeRadio)}
+                    />
+                    <span {...stylex.props(styles.radioCardBody)}>
+                      <span {...stylex.props(styles.radioCardTitle)}>
+                        New Personal Workspace
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
 
               {effectiveTargetScope === "active_org" ? (
-                <Field name="invite-role">
-                  <FieldLabel>Workspace Role</FieldLabel>
-                  <SegmentedControl<InviteGrantRole>
-                    value={grantRole}
-                    onValueChange={(val) => {
-                      if (val === "member" || val === "admin") setGrantRole(val);
-                    }}
-                  >
-                    <SegmentedControlIndicator />
-                    <SegmentedControlItem value="member">Member</SegmentedControlItem>
-                    <SegmentedControlItem value="admin">Admin</SegmentedControlItem>
-                  </SegmentedControl>
-                </Field>
+                <fieldset {...stylex.props(styles.fieldset)}>
+                  <legend {...stylex.props(styles.legend)}>Role</legend>
+                  <div {...stylex.props(styles.pillGridTwo)}>
+                    {(
+                      [
+                        { value: "member", label: "Member" },
+                        { value: "admin", label: "Admin" },
+                      ] as const
+                    ).map((opt) => {
+                      const checked = grantRole === opt.value;
+                      return (
+                        <label
+                          key={opt.value}
+                          data-merak-radio-card="true"
+                          {...stylex.props(
+                            styles.expiryPill,
+                            checked && styles.expiryPillChecked,
+                          )}
+                        >
+                          <input
+                            type="radio"
+                            name={`${formIdPrefix}-role`}
+                            value={opt.value}
+                            checked={checked}
+                            onChange={() => setGrantRole(opt.value)}
+                            {...stylex.props(styles.visuallyHiddenInput)}
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
               ) : null}
 
               <Field name="invite-uses">
                 <FieldLabel>Max Uses</FieldLabel>
                 <Input
-                  type="number"
-                  min={1}
-                  max={1000}
+                  ref={maxUsesInputRef}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  placeholder="1–1000"
+                  aria-invalid={Boolean(usesError)}
+                  aria-describedby={usesError ? `${formIdPrefix}-uses-error` : undefined}
                   value={maxUses}
-                  onValueChange={(val) => setMaxUses(val)}
-                />
-                <FieldDescription>
-                  Set to 1 for a single-use invite code, or higher for a team batch.
-                </FieldDescription>
-              </Field>
-
-              <Field name="invite-expiry">
-                <FieldLabel>Expiration</FieldLabel>
-                <SegmentedControl<string>
-                  value={expiryChoice}
                   onValueChange={(val) => {
-                    if (val !== null && EXPIRY_OPTIONS.some((opt) => opt.value === val)) {
-                      setExpiryChoice(val);
+                    setMaxUses(val);
+                    if (usesError && validateMaxUses(val) !== null) {
+                      setUsesError(null);
                     }
                   }}
-                >
-                  <SegmentedControlIndicator />
-                  {EXPIRY_OPTIONS.map((opt) => (
-                    <SegmentedControlItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SegmentedControlItem>
-                  ))}
-                </SegmentedControl>
+                  onBlur={() => {
+                    if (maxUses.trim().length > 0 && validateMaxUses(maxUses) === null) {
+                      setUsesError("Enter a whole number between 1 and 1000.");
+                    }
+                  }}
+                />
+                {usesError ? (
+                  <div
+                    id={`${formIdPrefix}-uses-error`}
+                    role="alert"
+                    {...stylex.props(styles.errorBanner)}
+                  >
+                    {usesError}
+                  </div>
+                ) : null}
               </Field>
+
+              <fieldset {...stylex.props(styles.fieldset)}>
+                <legend {...stylex.props(styles.legend)}>Expires</legend>
+                <div {...stylex.props(styles.expiryGrid)}>
+                  {EXPIRY_OPTIONS.map((opt) => {
+                    const checked = expiryChoice === opt.value;
+                    return (
+                      <label
+                        key={opt.value}
+                        data-merak-radio-card="true"
+                        {...stylex.props(
+                          styles.expiryPill,
+                          checked && styles.expiryPillChecked,
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name={`${formIdPrefix}-expiry`}
+                          value={opt.value}
+                          checked={checked}
+                          onChange={() => setExpiryChoice(opt.value)}
+                          {...stylex.props(styles.visuallyHiddenInput)}
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
 
               {formError ? (
                 <div role="alert" {...stylex.props(styles.errorBanner)}>
@@ -785,18 +1709,22 @@ export function AdminAccessPanel() {
                 </div>
               ) : null}
 
-              <Inline justify="end" gap="sm" {...stylex.props(styles.dialogFooter)}>
-                <DialogClose>
-                  <Button type="button">Cancel</Button>
+              <div {...stylex.props(styles.dialogFooter)}>
+                <DialogClose
+                  disabled={createMutation.isPending}
+                  {...stylex.props(styles.dialogFooterBtn)}
+                >
+                  Cancel
                 </DialogClose>
                 <Button
                   type="submit"
                   data-variant="solid"
                   disabled={createMutation.isPending}
+                  {...stylex.props(styles.dialogFooterBtn)}
                 >
                   {createMutation.isPending ? "Creating..." : "Create Invite"}
                 </Button>
-              </Inline>
+              </div>
             </Stack>
           </form>
         </DialogContent>
@@ -809,21 +1737,26 @@ export function AdminAccessPanel() {
         }}
       >
         <AlertDialogBackdrop />
-        <AlertDialogContent>
+        <AlertDialogContent {...stylex.props(styles.confirmDialogContent)}>
           <AlertDialogTitle>Delete Invite Code</AlertDialogTitle>
           <AlertDialogDescription>
             {deleteTarget
-              ? `Delete "${deleteTarget.code}"? Anyone who has not registered with it yet will no longer be able to use it.`
+              ? `Delete "${deleteTarget.code}"? Unused links with this code will stop working.`
               : ""}
           </AlertDialogDescription>
-          <Inline justify="end" gap="sm">
-            <AlertDialogClose>
-              <Button type="button">Cancel</Button>
+          <div {...stylex.props(styles.dialogFooter)}>
+            <AlertDialogClose
+              autoFocus
+              disabled={deleteMutation.isPending}
+              {...stylex.props(styles.dialogFooterBtn)}
+            >
+              Cancel
             </AlertDialogClose>
             <Button
               type="button"
               data-variant="destructive"
               disabled={deleteMutation.isPending}
+              {...stylex.props(styles.dialogFooterBtn)}
               onClick={() => {
                 if (deleteTarget) {
                   deleteMutation.mutate(deleteTarget.id);
@@ -832,21 +1765,21 @@ export function AdminAccessPanel() {
             >
               {deleteMutation.isPending ? "Deleting..." : "Delete"}
             </Button>
-          </Inline>
+          </div>
         </AlertDialogContent>
       </AlertDialog>
 
-      <Card padding="lg" variant="bordered">
-        <Stack gap="md">
+      {!isMobile ? (
+        <section {...stylex.props(styles.sectionBlock)}>
           <div {...stylex.props(styles.sectionTitleRow)}>
             <Inline gap="sm" wrap>
-              <DatabaseBackup size={18} />
-              <h3 {...stylex.props(styles.sectionTitle)}>Backups &amp; Recovery</h3>
+              <DatabaseBackup size={17} aria-hidden="true" />
+              <h3 {...stylex.props(styles.sectionTitle)}>Backups</h3>
               {backupsQuery.data ? (
                 <Badge tone={backupsQuery.data.enabled ? "success" : "neutral"}>
                   {backupsQuery.data.enabled
-                    ? `Auto every ${backupsQuery.data.intervalHours}h · keep ${backupsQuery.data.retentionCount}`
-                    : "Scheduler disabled"}
+                    ? `Every ${backupsQuery.data.intervalHours}h`
+                    : "Manual only"}
                 </Badge>
               ) : null}
             </Inline>
@@ -854,10 +1787,12 @@ export function AdminAccessPanel() {
             <Button
               type="button"
               data-variant="solid"
+              data-compact-touch="true"
               disabled={createBackupMutation.isPending || backupsQuery.data?.running}
+              {...stylex.props(styles.primaryAction)}
               onClick={() => createBackupMutation.mutate()}
             >
-              <DatabaseBackup size={14} />
+              <DatabaseBackup size={14} aria-hidden="true" />
               <span>
                 {createBackupMutation.isPending || backupsQuery.data?.running
                   ? "Backing up..."
@@ -867,41 +1802,25 @@ export function AdminAccessPanel() {
           </div>
 
           {backupsQuery.data ? (
-            <Inline gap="sm" wrap>
-              <Badge tone="neutral">
-                <HardDrive size={12} />
-                <span>{backupsQuery.data.backupDir}</span>
-              </Badge>
-              <Badge tone="neutral">
-                Media archive: {backupsQuery.data.mediaArchiveFiles} files (
+            <div {...stylex.props(styles.backupSummaryRow)}>
+              <span>
+                Last backup: {formatShortTimestamp(backupsQuery.data.lastBackupAt)} ·{" "}
+                {backupsQuery.data.mediaArchiveFiles} media files (
                 {formatBytes(backupsQuery.data.mediaArchiveBytes)})
-              </Badge>
-              <Badge tone="neutral">
-                Last backup: {formatTimestamp(backupsQuery.data.lastBackupAt)}
-              </Badge>
-            </Inline>
+              </span>
+            </div>
           ) : null}
 
           {backupsQuery.data?.lastError ? (
             <div role="alert" {...stylex.props(styles.errorBanner)}>
-              Last scheduled backup error: {backupsQuery.data.lastError}
+              Last backup error: {backupsQuery.data.lastError}
             </div>
           ) : null}
 
-          <p {...stylex.props(styles.sectionDesc)}>
-            SQLite snapshots are captured online via SQLite&apos;s backup API and verified with{" "}
-            <code>PRAGMA integrity_check</code> alongside an incremental media archive. To restore
-            a snapshot, stop the server and run <code>pnpm backup:restore -- &lt;snapshot-id&gt;</code>.
-          </p>
-
           {backupsQuery.isLoading ? (
-            <div>Loading backup snapshots...</div>
+            <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
           ) : !backupsQuery.data || backupsQuery.data.snapshots.length === 0 ? (
-            <EmptyState
-              icon={<DatabaseBackup size={22} />}
-              title="No backup snapshots yet"
-              description="Run a backup now or wait for the automatic scheduler to capture the first verified snapshot."
-            />
+            <p {...stylex.props(styles.quietEmpty)}>No snapshots yet.</p>
           ) : (
             <div {...stylex.props(styles.list)}>
               {backupsQuery.data.snapshots.map((snapshot) => (
@@ -910,40 +1829,35 @@ export function AdminAccessPanel() {
                     <Inline gap="sm" wrap>
                       <span {...stylex.props(styles.codeText)}>{snapshot.id}</span>
                       <Badge tone={snapshot.integrityOk ? "success" : "danger"}>
-                        {snapshot.integrityOk ? "Integrity OK" : "Check Failed"}
+                        {snapshot.integrityOk ? "OK" : "Failed"}
                       </Badge>
-                      <Badge tone="neutral">{snapshot.trigger}</Badge>
                       <Badge tone="neutral">{formatBytes(snapshot.dbBytes)}</Badge>
                     </Inline>
                     <div {...stylex.props(styles.datesText)}>
-                      Created: {formatTimestamp(snapshot.createdAt)} · SHA-256:{" "}
-                      {shortHash(snapshot.dbSha256, 12)} · Media synced:{" "}
-                      {snapshot.mediaSyncedFiles} / {snapshot.mediaTotalFiles}
+                      {formatShortTimestamp(snapshot.createdAt)} · {snapshot.trigger} ·{" "}
+                      {shortHash(snapshot.dbSha256, 8)}
                     </div>
                   </div>
 
-                  <Inline gap="xs">
+                  <Inline gap="xs" wrap xstyle={styles.rowActions}>
                     <Button
                       type="button"
-                      onClick={() => {
-                        const anchor = document.createElement("a");
-                        anchor.href = API_ROUTES.adminBackupDownload(snapshot.id);
-                        anchor.download = `merak-${snapshot.id}.db`;
-                        document.body.append(anchor);
-                        anchor.click();
-                        anchor.remove();
-                      }}
+                      data-compact-touch="true"
+                      {...stylex.props(styles.rowActionBtn)}
+                      onClick={() => handleDownloadSnapshot(snapshot)}
                     >
-                      <Download size={14} />
-                      <span>Download .db</span>
+                      <Download size={14} aria-hidden="true" />
+                      <span>Download</span>
                     </Button>
                     <Button
                       type="button"
                       data-variant="destructive"
+                      data-compact-touch="true"
                       aria-label={`Delete snapshot ${snapshot.id}`}
+                      {...stylex.props(styles.rowActionBtn)}
                       onClick={() => setDeleteBackupTarget(snapshot)}
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} aria-hidden="true" />
                       <span>Delete</span>
                     </Button>
                   </Inline>
@@ -951,8 +1865,33 @@ export function AdminAccessPanel() {
               ))}
             </div>
           )}
-        </Stack>
-      </Card>
+
+          {backupsQuery.data ? (
+            <details {...stylex.props(styles.backupDetails)}>
+              <summary {...stylex.props(styles.backupDetailsSummary)}>
+                Storage &amp; restore command
+              </summary>
+              <div {...stylex.props(styles.backupDetailsBody)}>
+                <div {...stylex.props(styles.backupMetaItem)}>
+                  <span {...stylex.props(styles.backupMetaLabel)}>
+                    <HardDrive size={12} aria-hidden="true" />
+                    <span>Directory</span>
+                  </span>
+                  <span {...stylex.props(styles.backupMetaValue, styles.backupMetaMono)}>
+                    {backupsQuery.data.backupDir}
+                  </span>
+                </div>
+                <div {...stylex.props(styles.backupMetaItem)}>
+                  <span {...stylex.props(styles.backupMetaLabel)}>Restore</span>
+                  <code {...stylex.props(styles.backupMetaValue, styles.backupMetaMono)}>
+                    pnpm backup:restore -- &lt;snapshot-id&gt;
+                  </code>
+                </div>
+              </div>
+            </details>
+          ) : null}
+        </section>
+      ) : null}
 
       <AlertDialog
         open={deleteBackupTarget !== null}
@@ -961,21 +1900,26 @@ export function AdminAccessPanel() {
         }}
       >
         <AlertDialogBackdrop />
-        <AlertDialogContent>
-          <AlertDialogTitle>Delete Backup Snapshot</AlertDialogTitle>
+        <AlertDialogContent {...stylex.props(styles.confirmDialogContent)}>
+          <AlertDialogTitle>Delete Snapshot</AlertDialogTitle>
           <AlertDialogDescription>
             {deleteBackupTarget
-              ? `Delete snapshot "${deleteBackupTarget.id}"? The incremental media archive is preserved, but this point-in-time database snapshot will be removed.`
+              ? `Remove snapshot "${deleteBackupTarget.id}"? Media files are kept.`
               : ""}
           </AlertDialogDescription>
-          <Inline justify="end" gap="sm">
-            <AlertDialogClose>
-              <Button type="button">Cancel</Button>
+          <div {...stylex.props(styles.dialogFooter)}>
+            <AlertDialogClose
+              autoFocus
+              disabled={deleteBackupMutation.isPending}
+              {...stylex.props(styles.dialogFooterBtn)}
+            >
+              Cancel
             </AlertDialogClose>
             <Button
               type="button"
               data-variant="destructive"
               disabled={deleteBackupMutation.isPending}
+              {...stylex.props(styles.dialogFooterBtn)}
               onClick={() => {
                 if (deleteBackupTarget) {
                   deleteBackupMutation.mutate(deleteBackupTarget.id);
@@ -984,7 +1928,7 @@ export function AdminAccessPanel() {
             >
               {deleteBackupMutation.isPending ? "Deleting..." : "Delete"}
             </Button>
-          </Inline>
+          </div>
         </AlertDialogContent>
       </AlertDialog>
     </div>

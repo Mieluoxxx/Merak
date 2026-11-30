@@ -117,11 +117,11 @@ const styles = stylex.create({
     paddingBottom: 0,
     paddingLeft: {
       default: "max(14px, env(safe-area-inset-left, 0px))",
-      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-left, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(14px, env(safe-area-inset-left, 0px))",
     },
     paddingRight: {
       default: "max(14px, env(safe-area-inset-right, 0px))",
-      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-right, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(14px, env(safe-area-inset-right, 0px))",
     },
     borderBottomWidth: 0,
     borderBottomStyle: "none",
@@ -186,19 +186,19 @@ const styles = stylex.create({
     },
     paddingTop: {
       default: space.lg,
-      [COMPACT_HEADER_MEDIA]: space.sm,
+      [COMPACT_HEADER_MEDIA]: space.md,
     },
     paddingBottom: {
       default: "max(16px, env(safe-area-inset-bottom, 0px))",
-      [COMPACT_HEADER_MEDIA]: "max(12px, env(safe-area-inset-bottom, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(20px, env(safe-area-inset-bottom, 0px))",
     },
     paddingLeft: {
       default: "max(24px, env(safe-area-inset-left, 0px))",
-      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-left, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(16px, env(safe-area-inset-left, 0px))",
     },
     paddingRight: {
       default: "max(24px, env(safe-area-inset-right, 0px))",
-      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-right, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(16px, env(safe-area-inset-right, 0px))",
     },
     display: "flex",
     flexDirection: "column",

@@ -37,8 +37,8 @@ export interface InviteMemberDialogProps {
 
 const styles = stylex.create({
   content: {
-    width: "100%",
-    maxWidth: "440px",
+    width: "min(440px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
   },
   form: {
     display: "flex",
@@ -131,8 +131,14 @@ export function InviteMemberDialog({
               <Input
                 type="email"
                 placeholder="teammate@company.com"
+                autoComplete="email"
+                enterKeyHint="done"
+                aria-invalid={Boolean(error)}
                 value={email}
-                onValueChange={(val) => setEmail(val)}
+                onValueChange={(val) => {
+                  setEmail(val);
+                  if (error) setError(null);
+                }}
                 required
               />
             </Field>
