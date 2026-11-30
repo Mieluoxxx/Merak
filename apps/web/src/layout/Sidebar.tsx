@@ -89,6 +89,8 @@ const DEFAULT_TITLES: Record<NodeType, string> = {
   folder: "Untitled Folder",
 };
 
+const COARSE_POINTER = "@media (pointer: coarse)" as const;
+
 const styles = stylex.create({
   sidebar: {
     display: "flex",
@@ -117,7 +119,10 @@ const styles = stylex.create({
     justifyContent: "space-between",
     gap: space.sm,
     width: "100%",
-    height: "30px",
+    minHeight: {
+      default: "30px",
+      [COARSE_POINTER]: "40px",
+    },
     paddingBlock: 0,
     paddingInline: "8px",
     borderRadius: "7px",
@@ -134,6 +139,10 @@ const styles = stylex.create({
     transition: "background-color 150ms ease, border-color 150ms ease, color 150ms ease",
   },
   searchHint: {
+    display: {
+      default: "inline-block",
+      [COARSE_POINTER]: "none",
+    },
     paddingBlock: "1px",
     paddingInline: "5px",
     borderRadius: radius.sm,
@@ -212,7 +221,10 @@ const styles = stylex.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.xs,
-    minHeight: "30px",
+    minHeight: {
+      default: "30px",
+      [COARSE_POINTER]: "40px",
+    },
     borderRadius: "7px",
     paddingBlock: "3px",
     paddingInline: "8px",
@@ -290,7 +302,10 @@ const styles = stylex.create({
     alignItems: "center",
     gap: space.sm,
     width: "100%",
-    height: "30px",
+    minHeight: {
+      default: "30px",
+      [COARSE_POINTER]: "42px",
+    },
     paddingBlock: 0,
     paddingInline: "8px",
     borderRadius: "7px",

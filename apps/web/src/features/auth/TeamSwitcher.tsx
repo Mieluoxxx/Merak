@@ -112,7 +112,7 @@ const styles = stylex.create({
     whiteSpace: "nowrap",
   },
   menuContent: {
-    minWidth: "236px",
+    minWidth: "min(236px, calc(100dvw - 32px))",
   },
   itemRow: {
     display: "flex",

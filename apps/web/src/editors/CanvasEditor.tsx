@@ -388,7 +388,7 @@ const styles = stylex.create({
     top: "50%",
     left: "50%",
     transform: "translate(-50%, -50%)",
-    width: "min(440px, calc(100vw - 32px))",
+    width: "min(440px, calc(100dvw - 32px))",
     backgroundColor: colors.bgElevated,
     color: colors.text,
     borderWidth: "1px",

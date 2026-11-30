@@ -174,12 +174,17 @@ const MarkdownBlockContext = createContext<MarkdownBlockContextValue>({
   onOpenNode: () => {},
 });
 
+const MOBILE_EDITOR_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   root: {
     display: "flex",
     flexDirection: "column",
     height: "100%",
-    minHeight: "440px",
+    minHeight: {
+      default: "440px",
+      [MOBILE_EDITOR_MEDIA]: "0px",
+    },
     backgroundColor: "transparent",
     color: colors.text,
     fontFamily: font.sans,
@@ -291,7 +296,7 @@ const styles = stylex.create({
     top: "50%",
     left: "50%",
     transform: "translate(-50%, -50%)",
-    width: "min(440px, calc(100vw - 32px))",
+    width: "min(440px, calc(100dvw - 32px))",
     backgroundColor: colors.bgElevated,
     color: colors.text,
     borderWidth: "1px",

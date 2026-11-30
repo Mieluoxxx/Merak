@@ -87,7 +87,7 @@ const styles = stylex.create({
     borderBottomColor: colors.borderSubtle,
   },
   headerText: {
-    flex: "1 1 320px",
+    flex: "1 1 min(320px, 100%)",
     minWidth: 0,
   },
   title: {
@@ -177,7 +177,7 @@ const styles = stylex.create({
     flexDirection: "column",
     gap: space.xs,
     minWidth: 0,
-    flex: "1 1 300px",
+    flex: "1 1 min(300px, 100%)",
   },
   codeText: {
     fontFamily: font.mono,

@@ -132,7 +132,7 @@ const styles = stylex.create({
     alignItems: "center",
     gap: space.md,
     minWidth: 0,
-    flex: "1 1 260px",
+    flex: "1 1 min(260px, 100%)",
   },
   dropzoneIcon: {
     display: "inline-flex",
@@ -173,7 +173,7 @@ const styles = stylex.create({
   },
   grid: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+    gridTemplateColumns: "repeat(auto-fill, minmax(min(260px, 100%), 1fr))",
     gap: space.lg,
   },
   mediaCard: {

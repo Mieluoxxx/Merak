@@ -58,8 +58,8 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   panel: {
-    width: "268px",
-    maxWidth: "268px",
+    width: "min(268px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
     gap: 0,
     rowGap: 0,
     paddingTop: "8px",

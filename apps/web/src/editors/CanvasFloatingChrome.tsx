@@ -81,10 +81,12 @@ const SHORTCUT_ITEMS: readonly { keys: readonly string[]; description: string }[
   { keys: ["Esc"], description: "Clear selection & close overlays" },
 ];
 
+const MOBILE_CANVAS_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   bottomCenterDock: {
     position: "absolute",
-    bottom: "16px",
+    bottom: "max(12px, env(safe-area-inset-bottom, 0px))",
     left: "50%",
     transform: "translateX(-50%)",
     zIndex: 45,
@@ -103,8 +105,14 @@ const styles = stylex.create({
     borderColor: colors.border,
     boxShadow: shadow.lg,
     backdropFilter: "blur(10px)",
-    maxWidth: "calc(100% - 32px)",
+    maxWidth: {
+      default: "calc(100% - 32px)",
+      [MOBILE_CANVAS_MEDIA]: "calc(100% - 16px)",
+    },
     overflowX: "auto",
+    overscrollBehaviorX: "contain",
+    scrollSnapType: "x proximity",
+    scrollbarWidth: "none",
   },
   dockButton: {
     display: "inline-flex",
@@ -159,8 +167,18 @@ const styles = stylex.create({
   },
   bottomLeftBar: {
     position: "absolute",
-    bottom: "16px",
-    left: "16px",
+    top: {
+      default: "auto",
+      [MOBILE_CANVAS_MEDIA]: "12px",
+    },
+    bottom: {
+      default: "16px",
+      [MOBILE_CANVAS_MEDIA]: "auto",
+    },
+    left: {
+      default: "16px",
+      [MOBILE_CANVAS_MEDIA]: "12px",
+    },
     zIndex: 45,
     display: "flex",
     alignItems: "center",
@@ -202,6 +220,10 @@ const styles = stylex.create({
     flexShrink: 0,
   },
   zoomSlider: {
+    display: {
+      default: "block",
+      [MOBILE_CANVAS_MEDIA]: "none",
+    },
     width: "84px",
     height: "4px",
     cursor: "pointer",
@@ -216,8 +238,8 @@ const styles = stylex.create({
     userSelect: "none",
   },
   appearancePanel: {
-    width: "236px",
-    maxWidth: "236px",
+    width: "min(236px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
     gap: 0,
     rowGap: 0,
     paddingTop: "8px",
@@ -297,8 +319,8 @@ const styles = stylex.create({
     top: "50%",
     left: "50%",
     transform: "translate(-50%, -50%)",
-    width: "min(460px, calc(100vw - 32px))",
-    maxHeight: "min(560px, calc(100vh - 48px))",
+    width: "min(460px, calc(100dvw - 32px))",
+    maxHeight: "min(560px, calc(100dvh - 48px))",
     overflowY: "auto",
     backgroundColor: colors.bgElevated,
     color: colors.text,

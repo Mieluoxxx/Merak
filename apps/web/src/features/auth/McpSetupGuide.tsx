@@ -114,7 +114,7 @@ const styles = stylex.create({
   },
   stepsStrip: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(190px, 100%), 1fr))",
     gap: space.md,
     paddingBlock: space.md,
     paddingInline: space.lg,
@@ -177,7 +177,7 @@ const styles = stylex.create({
     gap: space.sm,
     flexWrap: "wrap",
     minWidth: 0,
-    flex: "1 1 240px",
+    flex: "1 1 min(240px, 100%)",
   },
   methodPill: {
     display: "inline-flex",
@@ -212,12 +212,15 @@ const styles = stylex.create({
     display: "flex",
     flexWrap: "nowrap",
     overflowX: "auto",
+    overscrollBehaviorX: "contain",
+    scrollSnapType: "x proximity",
     scrollbarWidth: "none",
     gap: space.xs,
   },
   tabButton: {
     flex: "0 0 auto",
     whiteSpace: "nowrap",
+    scrollSnapAlign: "start",
   },
   tabPanel: {
     paddingTop: space.lg,

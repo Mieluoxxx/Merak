@@ -1,0 +1,228 @@
+/* Responsive workbench shell and swipe-to-close mobile navigation drawer. */
+
+@property --merak-drawer-backdrop {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.merak-workbench-main {
+  container: workbench-main / inline-size;
+  overscroll-behavior: contain;
+}
+
+/* Desktop: sidebar sits in its normal 264px grid track with no drawer chrome. */
+.merak-nav-drawer {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.merak-nav-drawer-scroller,
+.merak-nav-drawer-sheet {
+  height: 100%;
+  min-height: 0;
+}
+
+.merak-nav-drawer-sheet {
+  display: flex;
+  flex-direction: column;
+}
+
+.merak-nav-drawer-sheet > [data-slot="merak-sidebar"] {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.merak-nav-drawer-bar {
+  display: none;
+}
+
+.merak-mobile-menu-btn {
+  display: none;
+}
+
+@media (max-width: 899px) {
+  .merak-mobile-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    color: inherit;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+  }
+
+  .merak-mobile-menu-btn:hover {
+    background-color: var(--ui-muted, rgba(55, 53, 47, 0.06));
+  }
+
+  /* Extend hit area to 44x44 on touch screens without inflating header height. */
+  @media (pointer: coarse) {
+    .merak-mobile-menu-btn::after,
+    .merak-nav-drawer-close::after {
+      content: "";
+      position: absolute;
+      inset: -6px;
+    }
+  }
+
+  .merak-nav-drawer {
+    --drawer-width: min(20em, 80dvw, 100dvw - 24px);
+    --merak-drawer-backdrop: 0;
+
+    inset: 0;
+    width: auto;
+    height: auto;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    overflow: visible;
+  }
+
+  /* Fallback when the browser does not implement the Popover API. */
+  .merak-nav-drawer[data-popover-fallback="true"] {
+    display: none;
+    position: fixed;
+    z-index: 600;
+    background: rgb(0 0 0 / calc(var(--merak-drawer-backdrop) / 2));
+  }
+
+  .merak-nav-drawer[data-popover-fallback="true"][data-fallback-open="true"] {
+    display: block;
+  }
+
+  .merak-nav-drawer::backdrop {
+    background: #000;
+    opacity: calc(var(--merak-drawer-backdrop) / 2);
+  }
+
+  .merak-nav-drawer-scroller {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--drawer-width) 100%;
+    width: 100%;
+    height: 100%;
+    overflow-x: scroll;
+    overflow-y: hidden;
+    overscroll-behavior: none;
+    scrollbar-width: none;
+    scroll-snap-type: x mandatory;
+  }
+
+  .merak-nav-drawer-scroller::-webkit-scrollbar {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .merak-nav-drawer-scroller {
+      scroll-behavior: smooth;
+    }
+  }
+
+  /* Spacer stop representing the fully closed position off-screen. */
+  .merak-nav-drawer-scroller::after {
+    content: "";
+    scroll-snap-align: end;
+    scroll-initial-target: nearest;
+  }
+
+  .merak-nav-drawer-sheet {
+    /* Use svh so iOS Safari address bar resize does not jump mid-swipe. */
+    height: 100svh;
+    max-height: 100svh;
+    background: light-dark(#f8f8f7, #202020);
+    color: light-dark(#37352f, #f0efed);
+    overflow: hidden;
+    scroll-snap-align: start;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.22);
+  }
+
+  .merak-nav-drawer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px 4px 14px;
+    flex-shrink: 0;
+  }
+
+  .merak-nav-drawer-brand {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ui-muted-foreground, #787774);
+  }
+
+  .merak-nav-drawer-close {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    color: var(--ui-muted-foreground, #787774);
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .merak-nav-drawer-close:hover {
+    background-color: var(--ui-muted, rgba(55, 53, 47, 0.06));
+    color: var(--ui-foreground, #37352f);
+  }
+
+  .merak-nav-drawer-sheet > [data-slot="merak-sidebar"] {
+    border-right-width: 0;
+  }
+
+  /* Gate scroll-driven animation so unsupported browsers fall back cleanly to JS scroll listener. */
+  @supports (animation-timeline: scroll()) {
+    .merak-nav-drawer {
+      timeline-scope: --merak-drawer-fade;
+      animation: merak-fade-drawer-backdrop linear both;
+      animation-timeline: --merak-drawer-fade;
+    }
+
+    .merak-nav-drawer-scroller {
+      scroll-timeline: --merak-drawer-fade x;
+    }
+
+    @keyframes merak-fade-drawer-backdrop {
+      0% {
+        --merak-drawer-backdrop: 1;
+      }
+      100% {
+        --merak-drawer-backdrop: 0;
+      }
+    }
+  }
+}
+
+/* Keep sidebar touch controls comfortable on coarse pointers. */
+@media (pointer: coarse) {
+  [data-slot="merak-sidebar"] [data-merak-tree-row="true"] {
+    min-block-size: 40px;
+  }
+
+  [data-slot="merak-sidebar"] [data-merak-sidebar-action="true"] {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+  }
+
+  .merak-header-icon-hit {
+    position: relative;
+    min-inline-size: 36px;
+    min-block-size: 36px;
+  }
+}

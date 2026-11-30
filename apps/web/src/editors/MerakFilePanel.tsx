@@ -25,7 +25,7 @@ const MEDIA_LABEL_MAP: Record<string, string> = {
 const styles = stylex.create({
   card: {
     width: "340px",
-    maxWidth: "calc(100vw - 24px)",
+    maxWidth: "calc(100dvw - 24px)",
     backgroundColor: colors.bgElevated,
     borderWidth: "1px",
     borderStyle: "solid",
