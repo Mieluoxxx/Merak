@@ -11,7 +11,7 @@ Use this playbook whenever you read, author, organize, or publish assets in a **
 
 ## 1. Low-Token Discovery & Progressive Reading
 
-1. Call `get_workspace` (defaults to `format: "compact"`) to list accessible spaces (`visibility: "shared"` vs `"private"`). Pass `spaceId` (and optional `rootNodeId` / `maxDepth`) to inspect the node tree with versions, `[locked]` state, and open comment counts.
+1. Call `get_workspace` (defaults to `format: "compact"`, returning `compactSpaces` or `compactTree`) to list accessible spaces (`visibility: "shared"` vs `"private"`). Pass `spaceId` (and optional `rootNodeId` / `maxDepth`) to inspect the node tree with versions, `[locked]` state, and open comment counts; pass `format: "json"` when structured `spaces` / `tree` / `openCommentCounts` arrays are needed in `structuredContent`.
 2. Call `search_workspace` (supports Chinese & English substrings across titles, structured `properties`, and content, with `types` and `spaceId` filters) to locate pages directly. Results include `nodeId`, `path`, `version`, `updatedAt`, and `snippet`.
 3. Read incrementally with `read_node`:
    - `mode: "meta"` — version, sizes, and metadata only.

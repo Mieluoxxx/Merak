@@ -36,6 +36,13 @@ import {
   isWriteAllowed,
 } from "../scopes.js";
 import {
+  editCanvasOutputSchema,
+  editDocOutputSchema,
+  editExcalidrawOutputSchema,
+  patchHtmlArtifactOutputSchema,
+  publishHtmlArtifactOutputSchema,
+} from "./output-schemas.js";
+import {
   detectExcalidrawWarnings,
   detectHtmlWarnings,
   inspectMarkdownContent,
@@ -182,6 +189,7 @@ export function registerEditorTools(
             .max(30)
             .describe("Ordered list of atomic edit operations."),
         },
+        outputSchema: editDocOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -326,7 +334,7 @@ export function registerEditorTools(
               : {}),
             ...(diagnostics.warnings.length > 0 ? { warnings: diagnostics.warnings } : {}),
           });
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
   }
@@ -347,6 +355,7 @@ export function registerEditorTools(
           html: z.string().min(1).describe("Self-contained HTML document."),
           expectedVersion: z.number().int().positive().optional(),
         },
+        outputSchema: publishHtmlArtifactOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -370,7 +379,7 @@ export function registerEditorTools(
             uiSdkAssets: UI_SDK_MANIFEST.artifactRuntime.endpoints,
             warnings,
           });
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
 
@@ -388,6 +397,7 @@ export function registerEditorTools(
           summary: z.string().trim().max(200).optional(),
           edits: z.array(htmlEditOpSchema).min(1).max(30),
         },
+        outputSchema: patchHtmlArtifactOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -410,7 +420,7 @@ export function registerEditorTools(
             totalChars: updated.content.length,
             warnings,
           });
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
   }
@@ -479,6 +489,7 @@ export function registerEditorTools(
             .optional()
             .describe("Required when mode='replace'."),
         },
+        outputSchema: editExcalidrawOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -538,7 +549,7 @@ export function registerEditorTools(
             elementCount: normalized.elements.length,
             warnings,
           });
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
 
@@ -607,6 +618,7 @@ export function registerEditorTools(
             .union([z.string(), z.record(z.string(), z.unknown())])
             .optional(),
         },
+        outputSchema: editCanvasOutputSchema,
         annotations: {
           readOnlyHint: false,
           destructiveHint: false,
@@ -731,7 +743,7 @@ export function registerEditorTools(
             nodeCount: parsed.nodes.length,
             edgeCount: parsed.edges.length,
           });
-          return new ToolReceipt(receipt, receipt);
+          return new ToolReceipt(receipt);
         }),
     );
   }

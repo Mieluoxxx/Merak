@@ -18,6 +18,13 @@ import {
   isToolGroupAllowed,
   isWriteAllowed,
 } from "../scopes.js";
+import {
+  createUploadTicketOutputSchema,
+  deleteMediaOutputSchema,
+  listMediaOutputSchema,
+  manageCommentsOutputSchema,
+  uploadMediaOutputSchema,
+} from "./output-schemas.js";
 
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 const MIME_TYPE_REGEX = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
@@ -86,6 +93,7 @@ export function registerMediaAndCommentTools(
           onlyOrphans: z.boolean().optional().describe("Return only unreferenced orphan media."),
           limit: z.number().int().min(1).max(200).optional().describe("Max items to return."),
         },
+        outputSchema: listMediaOutputSchema,
         annotations: {
           readOnlyHint: true,
           destructiveHint: false,
@@ -107,7 +115,7 @@ export function registerMediaAndCommentTools(
           if (limit !== undefined) {
             media = media.slice(0, limit);
           }
-          return new ToolReceipt({ count: media.length, media }, { media });
+          return new ToolReceipt({ count: media.length, media });
         }),
     );
 
@@ -117,7 +125,7 @@ export function registerMediaAndCommentTools(
         {
           title: "Upload Media to Gallery",
           description:
-            "Upload an image or binary file from base64Data or a public http(s) sourceUrl. Automatically detects image width/height, deduplicates by SHA-256, and returns { mediaId, url, markdown, width, height }. For local files, prefer create_upload_ticket.",
+            "Upload an image or binary file from base64Data or a public http(s) sourceUrl. Automatically detects image width/height, deduplicates by SHA-256, and returns { mediaId, url, markdown, width, height, ... }. For local files, prefer create_upload_ticket.",
           inputSchema: {
             filename: z.string().trim().min(1).max(255),
             mimeType: z.string().trim().min(1).max(128).optional(),
@@ -133,6 +141,7 @@ export function registerMediaAndCommentTools(
             base64Data: z.string().min(1).optional(),
             sourceUrl: z.string().url().optional(),
           },
+          outputSchema: uploadMediaOutputSchema,
           annotations: {
             readOnlyHint: false,
             destructiveHint: false,
@@ -180,17 +189,11 @@ export function registerMediaAndCommentTools(
             });
 
             const receipt = {
-              id: media.id,
+              ...media,
               mediaId: media.id,
-              url: media.url,
               markdown: buildMediaMarkdown(media, alt),
-              filename: media.filename,
-              mimeType: media.mimeType,
-              sizeBytes: media.sizeBytes,
-              width: media.width,
-              height: media.height,
             };
-            return new ToolReceipt(receipt, { media, url: receipt.url, markdown: receipt.markdown });
+            return new ToolReceipt(receipt);
           }),
       );
 
@@ -232,6 +235,7 @@ export function registerMediaAndCommentTools(
             spaceId: z.string().min(1).nullable().optional(),
             maxBytes: z.number().int().min(1024).max(25 * 1024 * 1024).optional(),
           },
+          outputSchema: createUploadTicketOutputSchema,
           annotations: {
             readOnlyHint: false,
             destructiveHint: false,
@@ -288,7 +292,7 @@ export function registerMediaAndCommentTools(
                 expiresAt: tickets[0]!.expiresAt,
                 tickets,
               };
-              return new ToolReceipt(receipt, receipt);
+              return new ToolReceipt(receipt);
             }
 
             const receipt = await buildTicketReceipt({
@@ -298,7 +302,7 @@ export function registerMediaAndCommentTools(
               alt,
               ref,
             });
-            return new ToolReceipt(receipt, receipt);
+            return new ToolReceipt(receipt);
           }),
       );
 
@@ -310,6 +314,7 @@ export function registerMediaAndCommentTools(
           inputSchema: {
             mediaId: z.string().min(1).describe("Media ID (med_...) to delete."),
           },
+          outputSchema: deleteMediaOutputSchema,
           annotations: {
             readOnlyHint: false,
             destructiveHint: true,
@@ -345,6 +350,7 @@ export function registerMediaAndCommentTools(
           quote: z.string().max(400).optional().describe("Quoted text excerpt for action='create'."),
           body: z.string().trim().min(1).max(4000).optional().describe("Comment body (for create/reply)."),
         },
+        outputSchema: manageCommentsOutputSchema,
         annotations: {
           readOnlyHint: !writeAllowed,
           destructiveHint: false,
@@ -360,7 +366,7 @@ export function registerMediaAndCommentTools(
 
           if (action === "list") {
             const threads = await services.comments.listThreads(ctx, nodeId, { includeResolved });
-            return new ToolReceipt({ nodeId, count: threads.length, threads }, { nodeId, threads });
+            return new ToolReceipt({ action: "list", nodeId, count: threads.length, threads });
           }
 
           if (!writeAllowed) {
@@ -375,7 +381,7 @@ export function registerMediaAndCommentTools(
               quote: quote ?? "",
               body,
             });
-            return new ToolReceipt({ action: "created", thread }, { thread });
+            return new ToolReceipt({ action: "created", thread });
           }
 
           if (!threadId) {
@@ -385,13 +391,13 @@ export function registerMediaAndCommentTools(
           if (action === "reply") {
             if (!body) throw new McpValidationError('"body" is required when action="reply".');
             const thread = await services.comments.replyToThread(ctx, nodeId, threadId, { body });
-            return new ToolReceipt({ action: "replied", thread }, { thread });
+            return new ToolReceipt({ action: "replied", thread });
           }
 
           if (action === "resolve" || action === "reopen") {
             const status = action === "resolve" ? "resolved" : "open";
             const thread = await services.comments.updateThread(ctx, nodeId, threadId, { status });
-            return new ToolReceipt({ action: status, threadId: thread.id, status: thread.status }, { thread });
+            return new ToolReceipt({ action: status, threadId: thread.id, status: thread.status, thread });
           }
 
           await services.comments.deleteThread(ctx, nodeId, threadId);
