@@ -102,8 +102,9 @@ const styles = stylex.create({
     fontSize: font.sizeMd,
   },
   list: {
-    maxHeight: "380px",
+    maxHeight: "min(380px, 50dvh)",
     overflowY: "auto",
+    overscrollBehavior: "contain",
     padding: space.xs,
   },
   resultRow: {
@@ -149,6 +150,8 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: space.xs,
   },
   empty: {
     paddingBlock: space.xl,

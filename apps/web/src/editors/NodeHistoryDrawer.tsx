@@ -30,6 +30,8 @@ export interface NodeHistoryDrawerProps {
   onRestored: (updated: NodeDetailDto) => void;
 }
 
+const NARROW_HISTORY_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   content: {
     position: "fixed",
@@ -38,14 +40,20 @@ const styles = stylex.create({
     bottom: 0,
     left: "auto",
     transform: "none",
-    width: "min(780px, 94vw)",
-    maxWidth: "94vw",
+    width: {
+      default: "min(780px, 94dvw)",
+      [NARROW_HISTORY_MEDIA]: "100dvw",
+    },
+    maxWidth: "100dvw",
     height: "100dvh",
     maxHeight: "100dvh",
     margin: 0,
     padding: 0,
     borderRadius: 0,
-    borderLeftWidth: "1px",
+    borderLeftWidth: {
+      default: "1px",
+      [NARROW_HISTORY_MEDIA]: 0,
+    },
     borderLeftStyle: "solid",
     borderLeftColor: colors.border,
     backgroundColor: colors.bgElevated,
@@ -58,8 +66,16 @@ const styles = stylex.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.md,
-    paddingBlock: space.md,
-    paddingInline: space.lg,
+    paddingTop: "max(12px, env(safe-area-inset-top, 0px))",
+    paddingBottom: space.md,
+    paddingLeft: {
+      default: space.lg,
+      [NARROW_HISTORY_MEDIA]: "max(12px, env(safe-area-inset-left, 0px))",
+    },
+    paddingRight: {
+      default: space.lg,
+      [NARROW_HISTORY_MEDIA]: "max(12px, env(safe-area-inset-right, 0px))",
+    },
     borderBottomWidth: "1px",
     borderBottomStyle: "solid",
     borderBottomColor: colors.borderSubtle,
@@ -95,16 +111,34 @@ const styles = stylex.create({
   },
   body: {
     display: "grid",
-    gridTemplateColumns: "250px minmax(0, 1fr)",
+    gridTemplateColumns: {
+      default: "250px minmax(0, 1fr)",
+      [NARROW_HISTORY_MEDIA]: "minmax(0, 1fr)",
+    },
+    gridTemplateRows: {
+      default: "minmax(0, 1fr)",
+      [NARROW_HISTORY_MEDIA]: "minmax(130px, 34%) minmax(0, 1fr)",
+    },
     flex: "1 1 auto",
     minHeight: 0,
     overflow: "hidden",
+    paddingBottom: "env(safe-area-inset-bottom, 0px)",
   },
   listPane: {
-    borderRightWidth: "1px",
+    borderRightWidth: {
+      default: "1px",
+      [NARROW_HISTORY_MEDIA]: 0,
+    },
     borderRightStyle: "solid",
     borderRightColor: colors.borderSubtle,
+    borderBottomWidth: {
+      default: 0,
+      [NARROW_HISTORY_MEDIA]: "1px",
+    },
+    borderBottomStyle: "solid",
+    borderBottomColor: colors.borderSubtle,
     overflowY: "auto",
+    overscrollBehavior: "contain",
     padding: space.sm,
     display: "flex",
     flexDirection: "column",

@@ -11,8 +11,16 @@ import {
 import { colors, font, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, Sparkles, SunMoon, Wifi, WifiOff } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { Menu, Search, Sparkles, SunMoon, Wifi, WifiOff, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   useMerakAgentBridge,
   type WorkbenchView,
@@ -33,6 +41,7 @@ import {
 } from "../lib/ws.js";
 import { Sidebar } from "./Sidebar.js";
 import { StaleConflictBanner } from "./StaleConflictBanner.js";
+import "./workbench-responsive.css";
 
 export interface WorkbenchLayoutProps {
   /** Optional externally managed spaces; fetched automatically if omitted. */
@@ -69,10 +78,17 @@ export interface WorkbenchLayoutProps {
   onSignedOut?: () => void;
 }
 
+const MOBILE_DRAWER_QUERY = "(max-width: 899px)";
+const MOBILE_SHELL_MEDIA = "@media (max-width: 899px)" as const;
+const COMPACT_HEADER_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   shell: {
     display: "grid",
-    gridTemplateColumns: "264px 1fr",
+    gridTemplateColumns: {
+      default: "264px minmax(0, 1fr)",
+      [MOBILE_SHELL_MEDIA]: "minmax(0, 1fr)",
+    },
     height: "100%",
     width: "100%",
     backgroundColor: colors.bg,
@@ -92,10 +108,21 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: space.md,
-    height: "44px",
-    paddingBlock: 0,
-    paddingInline: "14px",
+    gap: {
+      default: space.md,
+      [COMPACT_HEADER_MEDIA]: space.xs,
+    },
+    minHeight: "calc(44px + env(safe-area-inset-top, 0px))",
+    paddingTop: "env(safe-area-inset-top, 0px)",
+    paddingBottom: 0,
+    paddingLeft: {
+      default: "max(14px, env(safe-area-inset-left, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-left, 0px))",
+    },
+    paddingRight: {
+      default: "max(14px, env(safe-area-inset-right, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-right, 0px))",
+    },
     borderBottomWidth: 0,
     borderBottomStyle: "none",
     backgroundColor: colors.bg,
@@ -104,17 +131,26 @@ const styles = stylex.create({
   headerTitleGroup: {
     display: "flex",
     alignItems: "center",
-    gap: space.sm,
+    gap: {
+      default: space.sm,
+      [COMPACT_HEADER_MEDIA]: space.xs,
+    },
+    flex: "1 1 auto",
     minWidth: 0,
   },
   headerIcon: {
-    display: "inline-flex",
+    display: {
+      default: "inline-flex",
+      [COMPACT_HEADER_MEDIA]: "none",
+    },
     alignItems: "center",
     color: colors.textMuted,
     flexShrink: 0,
   },
   headerTitle: {
     margin: 0,
+    flex: "1 1 auto",
+    minWidth: 0,
     fontSize: font.sizeMd,
     fontWeight: 600,
     letterSpacing: "-0.01em",
@@ -122,19 +158,48 @@ const styles = stylex.create({
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
+  headerActionsWrap: {
+    flexShrink: 0,
+  },
   headerActionButton: {
     height: "28px",
-    paddingInline: space.sm,
+    paddingInline: {
+      default: space.sm,
+      [COMPACT_HEADER_MEDIA]: "6px",
+    },
     fontSize: font.sizeXs,
     color: colors.textMuted,
+  },
+  compactHiddenLabel: {
+    display: {
+      default: "inline",
+      [COMPACT_HEADER_MEDIA]: "none",
+    },
   },
   main: {
     flex: "1 1 auto",
     minHeight: 0,
     overflowY: "auto",
-    scrollbarGutter: "stable",
-    paddingBlock: space.lg,
-    paddingInline: space.xl,
+    scrollbarGutter: {
+      default: "stable",
+      [COMPACT_HEADER_MEDIA]: "auto",
+    },
+    paddingTop: {
+      default: space.lg,
+      [COMPACT_HEADER_MEDIA]: space.sm,
+    },
+    paddingBottom: {
+      default: "max(16px, env(safe-area-inset-bottom, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(12px, env(safe-area-inset-bottom, 0px))",
+    },
+    paddingLeft: {
+      default: "max(24px, env(safe-area-inset-left, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-left, 0px))",
+    },
+    paddingRight: {
+      default: "max(24px, env(safe-area-inset-right, 0px))",
+      [COMPACT_HEADER_MEDIA]: "max(8px, env(safe-area-inset-right, 0px))",
+    },
     display: "flex",
     flexDirection: "column",
   },
@@ -173,6 +238,216 @@ export function WorkbenchLayout({
 }: WorkbenchLayoutProps) {
   const queryClient = useQueryClient();
   const shortcutHint = useShortcutHint("mod+k");
+  const drawerId = useId();
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const openBtnRef = useRef<HTMLButtonElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const contentColumnRef = useRef<HTMLDivElement>(null);
+  const openingRef = useRef(false);
+  const openingTimerRef = useRef<number | null>(null);
+
+  const [isMobileDrawer, setIsMobileDrawer] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia(MOBILE_DRAWER_QUERY).matches;
+  });
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const supportsNativePopover =
+    typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia(MOBILE_DRAWER_QUERY);
+    setIsMobileDrawer(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setIsMobileDrawer(event.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const clearOpeningGuard = useCallback(() => {
+    openingRef.current = false;
+    if (openingTimerRef.current !== null) {
+      window.clearTimeout(openingTimerRef.current);
+      openingTimerRef.current = null;
+    }
+  }, []);
+
+  const resetDrawerDomState = useCallback(
+    (restoreFocus: boolean) => {
+      const drawer = drawerRef.current;
+      const content = contentColumnRef.current;
+      clearOpeningGuard();
+      if (drawer) {
+        if (supportsNativePopover) {
+          try {
+            if (drawer.matches(":popover-open")) {
+              drawer.hidePopover();
+            }
+          } catch {
+            // Element may no longer have popover attribute after switching to desktop mode.
+          }
+        } else {
+          drawer.removeAttribute("data-fallback-open");
+        }
+        drawer.removeAttribute("aria-modal");
+        drawer.style.removeProperty("--merak-drawer-backdrop");
+      }
+      if (content) {
+        content.inert = false;
+      }
+      setDrawerOpen(false);
+      if (restoreFocus) {
+        openBtnRef.current?.focus();
+      }
+    },
+    [clearOpeningGuard, supportsNativePopover],
+  );
+
+  // Clean up modal drawer state whenever the viewport widens back to desktop sidebar mode.
+  useEffect(() => {
+    if (!isMobileDrawer) {
+      resetDrawerDomState(false);
+    }
+  }, [isMobileDrawer, resetDrawerDomState]);
+
+  const openDrawer = useCallback(async () => {
+    const drawer = drawerRef.current;
+    const scroller = scrollerRef.current;
+    const content = contentColumnRef.current;
+    if (!isMobileDrawer || !drawer || !scroller) return;
+
+    openingRef.current = true;
+    if (openingTimerRef.current !== null) {
+      window.clearTimeout(openingTimerRef.current);
+    }
+    openingTimerRef.current = window.setTimeout(() => {
+      openingRef.current = false;
+      openingTimerRef.current = null;
+    }, 450);
+
+    if (supportsNativePopover) {
+      if (!drawer.matches(":popover-open")) {
+        drawer.showPopover();
+      }
+    } else {
+      drawer.setAttribute("data-fallback-open", "true");
+    }
+
+    if (content) {
+      content.inert = true;
+    }
+    drawer.setAttribute("aria-modal", "true");
+    setDrawerOpen(true);
+
+    const supportsInitialTarget =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("scroll-initial-target", "nearest");
+
+    if (!supportsInitialTarget) {
+      scroller.scrollTo({ left: scroller.offsetWidth, behavior: "instant" });
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    }
+
+    scroller.scrollTo({ left: 0, behavior: "auto" });
+
+    if (!supportsNativePopover) {
+      closeBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [isMobileDrawer, supportsNativePopover]);
+
+  const closeDrawer = useCallback(() => {
+    const drawer = drawerRef.current;
+    const scroller = scrollerRef.current;
+    if (!isMobileDrawer || !drawer || !scroller || !drawer.hasAttribute("aria-modal")) {
+      return;
+    }
+    clearOpeningGuard();
+    scroller.scrollTo({ left: scroller.offsetWidth, behavior: "auto" });
+  }, [clearOpeningGuard, isMobileDrawer]);
+
+  useEffect(() => {
+    if (!isMobileDrawer) return;
+    const drawer = drawerRef.current;
+    const scroller = scrollerRef.current;
+    const sheet = sheetRef.current;
+    if (!drawer || !scroller || !sheet) return;
+
+    const visibleThreshold = 1 / Math.max(window.innerWidth, 320);
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries.at(-1);
+        if (!entry) return;
+        if (entry.intersectionRatio === 1) {
+          clearOpeningGuard();
+          setDrawerOpen(true);
+          return;
+        }
+        if (entry.intersectionRatio >= visibleThreshold) {
+          openingRef.current = false;
+          return;
+        }
+        if (openingRef.current) return;
+        if (!drawer.hasAttribute("aria-modal")) return;
+        resetDrawerDomState(true);
+      },
+      { root: drawer, threshold: [visibleThreshold, 1] },
+    );
+    observer.observe(sheet);
+
+    const handleBackdropClick = (event: MouseEvent) => {
+      if (!drawer.hasAttribute("aria-modal")) return;
+      const target = event.target;
+      if (target instanceof Node && drawer.contains(target) && !sheet.contains(target)) {
+        closeDrawer();
+      }
+    };
+    drawer.addEventListener("click", handleBackdropClick);
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!drawer.hasAttribute("aria-modal")) return;
+      if (document.querySelector('[data-slot="dialog-content"]:popover-open, dialog[open]')) {
+        return;
+      }
+      closeDrawer();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+
+    const supportsScrollTimeline =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("animation-timeline: scroll()");
+
+    let removeScrollFallback: (() => void) | null = null;
+    if (!supportsScrollTimeline) {
+      const handleScroll = () => {
+        const sheetWidth = sheet.offsetWidth;
+        const ratio =
+          sheetWidth > 0 ? Math.max(0, Math.min(1, 1 - scroller.scrollLeft / sheetWidth)) : 0;
+        drawer.style.setProperty("--merak-drawer-backdrop", String(ratio));
+      };
+      scroller.addEventListener("scroll", handleScroll, { passive: true });
+      removeScrollFallback = () => scroller.removeEventListener("scroll", handleScroll);
+    }
+
+    return () => {
+      observer.disconnect();
+      drawer.removeEventListener("click", handleBackdropClick);
+      document.removeEventListener("keydown", handleKeyDown);
+      removeScrollFallback?.();
+      clearOpeningGuard();
+    };
+  }, [clearOpeningGuard, closeDrawer, isMobileDrawer, resetDrawerDomState]);
 
   const [uncontrolledView, setUncontrolledView] = useState<WorkbenchView>("workspace");
   const [uncontrolledSpaceId, setUncontrolledSpaceId] = useState<string | null>(null);
@@ -316,45 +591,116 @@ export function WorkbenchLayout({
           ? "Admin & Backups"
           : (activeSpace?.name ?? "Merak Workspace"));
 
+  const handleSelectView = useCallback(
+    (next: WorkbenchView) => {
+      setView(next);
+      closeDrawer();
+    },
+    [closeDrawer, setView],
+  );
+
+  const handleSelectNode = useCallback(
+    (nodeId: string, spaceId?: string) => {
+      selectNode(nodeId, spaceId);
+      closeDrawer();
+    },
+    [closeDrawer, selectNode],
+  );
+
+  const handleOpenCommandPalette = useCallback(() => {
+    closeDrawer();
+    setCommandInitialQuery("");
+    setCommandOpen(true);
+  }, [closeDrawer]);
+
+  const headerActionBtnProps = stylex.props(styles.headerActionButton);
+  const headerActionBtnClassName = `${headerActionBtnProps.className ?? ""} merak-header-icon-hit`.trim();
+  const mainProps = stylex.props(styles.main);
+  const mainClassName = `${mainProps.className ?? ""} merak-workbench-main`.trim();
+
+  const drawerAttrs = isMobileDrawer
+    ? ({
+        ...(supportsNativePopover ? { popover: "manual" } : { "data-popover-fallback": "true" }),
+        role: "dialog",
+        "aria-label": "Workspace navigation",
+      } as Record<string, unknown>)
+    : {};
+
   return (
     <ThemeScope theme={theme}>
       <div data-slot="merak-workbench-shell" {...stylex.props(styles.shell)}>
-        {sidebar ?? (
-          <Sidebar
-            spaces={spaces}
-            activeView={activeView}
-            activeSpaceId={activeSpaceId}
-            selectedNodeId={selectedNodeId}
-            isAdmin={isAdmin}
-            onSelectView={setView}
-            onSelectSpace={(spaceId) => setSpaceId(spaceId)}
-            onSelectNode={(nodeId, spaceId) => selectNode(nodeId, spaceId)}
-            onOpenCommandPalette={() => {
-              setCommandInitialQuery("");
-              setCommandOpen(true);
-            }}
-            onNodeCreated={onNodeCreated}
-            onNodeDeleted={(nodeId, spaceId) => {
-              if (selectedNodeId === nodeId && controlledNodeId === undefined) {
-                setUncontrolledNodeId(null);
-              }
-              onNodeDeleted?.(nodeId, spaceId);
-            }}
-            onOrganizationChanged={onOrganizationChanged}
-            onSignedOut={onSignedOut}
-          />
-        )}
+        <div
+          ref={drawerRef}
+          id={drawerId}
+          className="merak-nav-drawer"
+          data-mobile={isMobileDrawer ? "true" : "false"}
+          {...drawerAttrs}
+        >
+          <div ref={scrollerRef} className="merak-nav-drawer-scroller">
+            <div ref={sheetRef} className="merak-nav-drawer-sheet">
+              {isMobileDrawer ? (
+                <div className="merak-nav-drawer-bar">
+                  <span className="merak-nav-drawer-brand">Merak</span>
+                  <button
+                    ref={closeBtnRef}
+                    type="button"
+                    className="merak-nav-drawer-close"
+                    aria-label="Close navigation"
+                    autoFocus
+                    onClick={closeDrawer}
+                  >
+                    <X size={18} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : null}
 
-        <div {...stylex.props(styles.contentColumn)}>
+              {sidebar ?? (
+                <Sidebar
+                  spaces={spaces}
+                  activeView={activeView}
+                  activeSpaceId={activeSpaceId}
+                  selectedNodeId={selectedNodeId}
+                  isAdmin={isAdmin}
+                  onSelectView={handleSelectView}
+                  onSelectSpace={(spaceId) => setSpaceId(spaceId)}
+                  onSelectNode={handleSelectNode}
+                  onOpenCommandPalette={handleOpenCommandPalette}
+                  onNodeCreated={onNodeCreated}
+                  onNodeDeleted={(nodeId, spaceId) => {
+                    if (selectedNodeId === nodeId && controlledNodeId === undefined) {
+                      setUncontrolledNodeId(null);
+                    }
+                    onNodeDeleted?.(nodeId, spaceId);
+                  }}
+                  onOrganizationChanged={onOrganizationChanged}
+                  onSignedOut={onSignedOut}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div ref={contentColumnRef} {...stylex.props(styles.contentColumn)}>
           <header {...stylex.props(styles.header)}>
             <div {...stylex.props(styles.headerTitleGroup)}>
-              <span {...stylex.props(styles.headerIcon)}>
+              <button
+                ref={openBtnRef}
+                type="button"
+                className="merak-mobile-menu-btn"
+                aria-label="Open navigation"
+                aria-expanded={drawerOpen}
+                aria-controls={drawerId}
+                onClick={() => void openDrawer()}
+              >
+                <Menu size={18} aria-hidden="true" />
+              </button>
+              <span {...stylex.props(styles.headerIcon)} aria-hidden="true">
                 <Sparkles size={15} />
               </span>
               <h2 {...stylex.props(styles.headerTitle)}>{resolvedHeaderTitle}</h2>
             </div>
 
-            <Inline gap="xs">
+            <Inline gap="xs" xstyle={styles.headerActionsWrap}>
               {headerActions}
 
               <Button
@@ -365,14 +711,22 @@ export function WorkbenchLayout({
                   setCommandInitialQuery("");
                   setCommandOpen(true);
                 }}
-                {...stylex.props(styles.headerActionButton)}
+                {...headerActionBtnProps}
+                className={headerActionBtnClassName}
               >
-                <Search size={13} />
-                <span>{shortcutHint.text}</span>
+                <Search size={14} aria-hidden="true" />
+                <span {...stylex.props(styles.compactHiddenLabel)}>{shortcutHint.text}</span>
               </Button>
 
               {realtimeEnabled ? (
                 <Badge
+                  aria-label={
+                    realtime.connectionState === "open"
+                      ? "Realtime sync: Live"
+                      : realtime.connectionState === "reconnecting"
+                        ? "Realtime sync: Reconnecting"
+                        : "Realtime sync: Offline"
+                  }
                   tone={
                     realtime.connectionState === "open"
                       ? "success"
@@ -382,11 +736,11 @@ export function WorkbenchLayout({
                   }
                 >
                   {realtime.connectionState === "open" ? (
-                    <Wifi size={12} />
+                    <Wifi size={12} aria-hidden="true" />
                   ) : (
-                    <WifiOff size={12} />
+                    <WifiOff size={12} aria-hidden="true" />
                   )}
-                  <span>
+                  <span {...stylex.props(styles.compactHiddenLabel)}>
                     {realtime.connectionState === "open"
                       ? "Live"
                       : realtime.connectionState === "reconnecting"
@@ -400,10 +754,11 @@ export function WorkbenchLayout({
                 data-variant="ghost"
                 aria-label={`Theme: ${theme}`}
                 onClick={cycleTheme}
-                {...stylex.props(styles.headerActionButton)}
+                {...headerActionBtnProps}
+                className={headerActionBtnClassName}
               >
-                <SunMoon size={13} />
-                <span>{theme}</span>
+                <SunMoon size={14} aria-hidden="true" />
+                <span {...stylex.props(styles.compactHiddenLabel)}>{theme}</span>
               </Button>
             </Inline>
           </header>
@@ -414,7 +769,7 @@ export function WorkbenchLayout({
             onDismiss={realtime.dismissConflict}
           />
 
-          <main {...stylex.props(styles.main)}>
+          <main {...mainProps} className={mainClassName}>
             {activeView === "gallery" ? (
               <MediaGalleryView
                 spaces={spaces}

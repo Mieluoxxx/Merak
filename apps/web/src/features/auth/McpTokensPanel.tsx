@@ -76,7 +76,7 @@ const styles = stylex.create({
     borderBottomColor: colors.borderSubtle,
   },
   headerText: {
-    flex: "1 1 320px",
+    flex: "1 1 min(320px, 100%)",
     minWidth: 0,
   },
   title: {
@@ -109,6 +109,7 @@ const styles = stylex.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: space.md,
+    flexWrap: "wrap",
     paddingBlock: space.sm,
     paddingInline: space.md,
     borderRadius: radius.md,
@@ -149,7 +150,7 @@ const styles = stylex.create({
     flexDirection: "column",
     gap: space.xs,
     minWidth: 0,
-    flex: "1 1 280px",
+    flex: "1 1 min(280px, 100%)",
   },
   tokenName: {
     fontSize: font.sizeMd,

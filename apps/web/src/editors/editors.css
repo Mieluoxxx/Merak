@@ -42,6 +42,10 @@
   --bn-font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Inter, Roboto, sans-serif;
 }
 
+[data-merak-editor="markdown"] {
+  container: merak-editor / inline-size;
+}
+
 [data-merak-editor="markdown"] .bn-container {
   height: 100%;
   background: transparent;
@@ -97,7 +101,8 @@
   padding: 0;
   margin: 0;
   font-family: var(--bn-font-family, inherit);
-  font-size: 40px;
+  font-size: clamp(1.625rem, 1.15rem + 2.2vw, 2.5rem);
+  font-size: clamp(1.625rem, 1.15rem + 2.2cqi, 2.5rem);
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.02em;
@@ -113,7 +118,8 @@
 }
 
 [data-merak-editor="markdown"][data-merak-doc-small="true"] .merak-page-title-input {
-  font-size: 34px;
+  font-size: clamp(1.5rem, 1.1rem + 1.8vw, 2.125rem);
+  font-size: clamp(1.5rem, 1.1rem + 1.8cqi, 2.125rem);
 }
 
 [data-merak-editor="markdown"] .bn-editor .bn-block-outer {
@@ -891,8 +897,8 @@
 
 /* Slash suggestion menu density */
 .bn-ak-menu.bn-suggestion-menu {
-  width: 320px;
-  max-height: 360px;
+  width: min(320px, calc(100dvw - 24px));
+  max-height: min(360px, 50dvh);
 }
 
 .bn-ak-menu.bn-suggestion-menu .bn-ak-menu-item {
@@ -1244,8 +1250,8 @@
 }
 
 .merak-eq-popover {
-  width: 400px;
-  max-width: calc(100vw - 32px);
+  width: min(400px, calc(100dvw - 24px));
+  max-width: calc(100dvw - 24px);
   display: flex;
   flex-direction: column;
   border-radius: 10px;
@@ -1487,8 +1493,8 @@
   position: absolute;
   top: 0;
   right: 12px;
-  width: 242px;
-  max-height: min(640px, calc(100vh - 180px));
+  width: min(242px, calc(100dvw - 24px));
+  max-height: min(640px, calc(100dvh - 180px));
   overflow-y: auto;
   overscroll-behavior: contain;
   border-radius: 14px;
@@ -2179,8 +2185,8 @@
   border: 0;
   border-radius: 12px;
   padding: 10px;
-  width: 316px;
-  max-height: min(460px, calc(100vh - 96px));
+  width: min(316px, calc(100dvw - 24px));
+  max-height: min(460px, calc(100dvh - 96px));
   overflow-y: auto;
   background-color: #ffffff;
   color: #37352f;
@@ -2592,8 +2598,8 @@
 
 .merak-image-lightbox-img {
   display: block;
-  max-width: 90vw;
-  max-height: 84vh;
+  max-width: min(92dvw, 100%);
+  max-height: 82dvh;
   width: auto;
   height: auto;
   border-radius: 6px;
@@ -2607,7 +2613,7 @@
   line-height: 1.4;
   color: rgba(255, 255, 255, 0.85);
   text-align: center;
-  max-width: 80vw;
+  max-width: min(88dvw, 680px);
 }
 
 /* Notion-style multi-column layout */
@@ -2682,4 +2688,109 @@
 
 [data-merak-editor="markdown"][data-merak-theme="dark"] .prosemirror-dropcursor-vertical {
   background-color: #4e94ec !important;
+}
+
+/* Responsive Markdown editor layout driven by container width and pointer/hover capabilities. */
+[data-merak-editor="markdown"] .bn-block-content[data-content-type="table"] {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+[data-merak-editor="markdown"] .bn-block-content[data-content-type="table"] .tableWrapper {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+@container merak-editor (inline-size < 720px) {
+  .merak-toc-root {
+    display: none;
+  }
+}
+
+@container merak-editor (inline-size < 640px) {
+  [data-merak-editor="markdown"] .bn-editor {
+    padding-inline: 14px;
+    padding-block: 4px max(64px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .merak-page-title-wrap {
+    padding: 16px 14px 8px;
+  }
+
+  [data-merak-editor="markdown"] .merak-code-pre {
+    padding: 36px 12px 14px;
+    font-size: 13px;
+  }
+
+  [data-merak-editor="markdown"] .bn-block-column-list {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  [data-merak-editor="markdown"] .bn-block-column {
+    flex: 1 1 auto;
+    width: 100%;
+    padding: 0;
+  }
+
+  [data-merak-editor="markdown"] .bn-block-content[data-content-type="table"] th,
+  [data-merak-editor="markdown"] .bn-block-content[data-content-type="table"] td {
+    min-inline-size: 88px;
+  }
+}
+
+/* Keep hover-only editor controls accessible on touch devices without hover. */
+@media (hover: none) {
+  .merak-page-title-actions {
+    opacity: 1;
+  }
+
+  [data-merak-editor="markdown"] .merak-code-toolbar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .merak-image-frame:not([data-resizing="true"]) .merak-image-toolbar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Touch-friendly target sizing and swipeable toolbars on coarse pointers. */
+@media (pointer: coarse) {
+  .bn-ak-toolbar.bn-ak-toolbar {
+    max-inline-size: calc(100dvw - 16px);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+
+  .bn-ak-toolbar .bn-ak-button {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    scroll-snap-align: start;
+  }
+
+  .bn-ak-menu.bn-ak-menu .bn-ak-menu-item {
+    min-block-size: 40px;
+  }
+
+  .merak-image-toolbar-btn {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+
+  .merak-image-lightbox-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .merak-comments-toolbar-btn,
+  .merak-comments-tab-btn {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+  }
 }

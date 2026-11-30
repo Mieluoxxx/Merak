@@ -393,6 +393,7 @@ function SortableTreeBranch({
         ref={setNodeRef}
         style={sortableStyle}
         data-node-id={node.id}
+        data-merak-tree-row="true"
         {...stylex.props(
           styles.rowShell,
           isSelected && styles.rowSelected,
@@ -439,6 +440,7 @@ function SortableTreeBranch({
         <div {...stylex.props(styles.rowActions)}>
           <Menu>
             <MenuTrigger
+              data-merak-sidebar-action="true"
               aria-label={`Create child under ${node.title}`}
               onClick={(event) => event.stopPropagation()}
               {...stylex.props(styles.iconButton)}
@@ -499,6 +501,7 @@ function SortableTreeBranch({
 
           <Menu>
             <MenuTrigger
+              data-merak-sidebar-action="true"
               aria-label={`More actions for ${node.title}`}
               onClick={(event) => event.stopPropagation()}
               {...stylex.props(styles.iconButton)}

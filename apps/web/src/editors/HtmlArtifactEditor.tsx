@@ -44,12 +44,18 @@ import { isSaveShortcut, useGlobalSaveShortcut } from "./shared.js";
 type PaneMode = "split" | "preview" | "code";
 type ViewportPreset = "desktop" | "tablet" | "mobile";
 
+const COMPACT_EDITOR_MEDIA = "@media (max-width: 767px)" as const;
+const NARROW_ARTIFACT_QUERY = "(max-width: 767px)";
+
 const styles = stylex.create({
   root: {
     display: "flex",
     flexDirection: "column",
     height: "100%",
-    minHeight: "420px",
+    minHeight: {
+      default: "420px",
+      [COMPACT_EDITOR_MEDIA]: "0px",
+    },
     backgroundColor: colors.bg,
     color: colors.text,
     fontFamily: font.sans,
@@ -90,6 +96,9 @@ const styles = stylex.create({
     display: "flex",
     width: "100%",
     height: "100%",
+  },
+  resizableVertical: {
+    flexDirection: "column",
   },
   codePanel: {
     display: "flex",
@@ -170,6 +179,13 @@ const styles = stylex.create({
     width: "6px",
     backgroundColor: colors.borderSubtle,
     cursor: "col-resize",
+    flexShrink: 0,
+  },
+  handleVertical: {
+    width: "100%",
+    height: "8px",
+    backgroundColor: colors.borderSubtle,
+    cursor: "row-resize",
     flexShrink: 0,
   },
   consoleBar: {
@@ -272,8 +288,36 @@ export function HtmlArtifactEditor({
   onChange,
   onSave,
 }: AssetEditorProps) {
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia(NARROW_ARTIFACT_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia(NARROW_ARTIFACT_QUERY);
+    setIsCompactViewport(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setIsCompactViewport(event.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
   const [code, setCode] = useState<string>(node.content);
-  const [paneMode, setPaneMode] = useState<PaneMode>(readOnly ? "preview" : "split");
+  const [paneMode, setPaneMode] = useState<PaneMode>(() => {
+    if (readOnly) return "preview";
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(NARROW_ARTIFACT_QUERY).matches
+    ) {
+      return "preview";
+    }
+    return "split";
+  });
   const [viewport, setViewport] = useState<ViewportPreset>("desktop");
   const [reloadNonce, setReloadNonce] = useState(0);
   const [consoleOpen, setConsoleOpen] = useState(false);
@@ -563,14 +607,18 @@ export function HtmlArtifactEditor({
       <div {...stylex.props(styles.workspace)}>
         {paneMode === "split" ? (
           <Resizable
-            orientation="horizontal"
+            key={isCompactViewport ? "vertical" : "horizontal"}
+            orientation={isCompactViewport ? "vertical" : "horizontal"}
             defaultLayout={[45, 55]}
-            {...stylex.props(styles.resizable)}
+            {...stylex.props(styles.resizable, isCompactViewport && styles.resizableVertical)}
           >
             <ResizablePanel id="html-code-pane" defaultSize={45} minSize={20}>
               {renderCodePane()}
             </ResizablePanel>
-            <ResizableHandle aria-label="Resize code and preview panels" {...stylex.props(styles.handle)} />
+            <ResizableHandle
+              aria-label="Resize code and preview panels"
+              {...stylex.props(isCompactViewport ? styles.handleVertical : styles.handle)}
+            />
             <ResizablePanel id="html-preview-pane" defaultSize={55} minSize={25}>
               {renderPreviewPane()}
             </ResizablePanel>

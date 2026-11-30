@@ -10,17 +10,24 @@ export interface EmptyStateProps {
   xstyle?: stylex.StyleXStyles;
 }
 
+const COMPACT_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   root: {
     flex: "1 1 auto",
+    width: "100%",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
     textAlign: "center",
     margin: "auto",
-    padding: space.xxl,
-    paddingBottom: "8vh",
+    paddingBlock: space.xxl,
+    paddingInline: {
+      default: space.xxl,
+      [COMPACT_MEDIA]: space.lg,
+    },
+    paddingBottom: "8dvh",
     gap: space.sm,
     color: colors.textMuted,
   },
@@ -54,6 +61,9 @@ const styles = stylex.create({
   },
   action: {
     marginTop: space.md,
+    width: "100%",
+    display: "flex",
+    justifyContent: "center",
   },
 });
 

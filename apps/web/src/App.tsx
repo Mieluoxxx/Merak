@@ -60,6 +60,8 @@ const DEFAULT_TITLES: Record<NodeType, string> = {
   folder: "Untitled Folder",
 };
 
+const COMPACT_HEADER_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   loadingScreen: {
     display: "flex",
@@ -73,7 +75,8 @@ const styles = stylex.create({
     fontSize: font.sizeSm,
   },
   titleInput: {
-    minWidth: "180px",
+    width: "100%",
+    minWidth: 0,
     maxWidth: "360px",
     height: "28px",
     paddingInline: space.sm,
@@ -93,8 +96,34 @@ const styles = stylex.create({
     fontWeight: 600,
     color: colors.text,
   },
+  emptyActions: {
+    flexDirection: {
+      default: "row",
+      [COMPACT_HEADER_MEDIA]: "column",
+    },
+    alignItems: {
+      default: "center",
+      [COMPACT_HEADER_MEDIA]: "stretch",
+    },
+    width: {
+      default: "auto",
+      [COMPACT_HEADER_MEDIA]: "100%",
+    },
+    maxWidth: {
+      default: "none",
+      [COMPACT_HEADER_MEDIA]: "260px",
+    },
+  },
   emptyActionBtn: {
-    height: "34px",
+    height: {
+      default: "34px",
+      [COMPACT_HEADER_MEDIA]: "42px",
+    },
+    width: {
+      default: "auto",
+      [COMPACT_HEADER_MEDIA]: "100%",
+    },
+    justifyContent: "center",
     paddingInline: "14px",
     borderRadius: radius.md,
     fontSize: font.sizeSm,
@@ -106,6 +135,10 @@ const styles = stylex.create({
     flexDirection: "column",
   },
   saveStatusText: {
+    display: {
+      default: "inline",
+      [COMPACT_HEADER_MEDIA]: "none",
+    },
     fontSize: font.sizeXs,
     fontWeight: 500,
     color: colors.textMuted,
@@ -791,7 +824,7 @@ export function App() {
           }
           action={
             effectiveSpaceId ? (
-              <Inline gap="sm" wrap justify="center">
+              <Inline gap="sm" wrap justify="center" xstyle={styles.emptyActions}>
                 <Button
                   disabled={quickCreateMutation.isPending}
                   onClick={() =>

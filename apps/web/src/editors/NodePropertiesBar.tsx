@@ -101,6 +101,8 @@ function renderTypeIcon(type: NodePropertyType) {
   }
 }
 
+const NARROW_PROPS_MEDIA = "@media (max-width: 540px)" as const;
+
 const styles = stylex.create({
   addTrigger: {
     display: "inline-flex",
@@ -121,8 +123,8 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   popoverPanel: {
-    width: "260px",
-    maxWidth: "260px",
+    width: "min(260px, calc(100dvw - 24px))",
+    maxWidth: "calc(100dvw - 24px)",
     padding: space.md,
     display: "flex",
     flexDirection: "column",
@@ -224,7 +226,10 @@ const styles = stylex.create({
   },
   row: {
     display: "grid",
-    gridTemplateColumns: "140px minmax(0, 1fr) 24px",
+    gridTemplateColumns: {
+      default: "140px minmax(0, 1fr) 24px",
+      [NARROW_PROPS_MEDIA]: "minmax(88px, 36%) minmax(0, 1fr) 32px",
+    },
     alignItems: "center",
     gap: space.sm,
     minHeight: "28px",

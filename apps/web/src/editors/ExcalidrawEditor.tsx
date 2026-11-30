@@ -16,12 +16,17 @@ import { formatMediaUrl, useGlobalSaveShortcut } from "./shared.js";
 
 const DEBOUNCE_MS = 300;
 
+const MOBILE_EXCALIDRAW_MEDIA = "@media (max-width: 639px)" as const;
+
 const styles = stylex.create({
   root: {
     display: "flex",
     flexDirection: "column",
     height: "100%",
-    minHeight: "480px",
+    minHeight: {
+      default: "480px",
+      [MOBILE_EXCALIDRAW_MEDIA]: "0px",
+    },
     backgroundColor: colors.bg,
     color: colors.text,
     fontFamily: font.sans,

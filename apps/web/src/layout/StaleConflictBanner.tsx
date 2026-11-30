@@ -32,7 +32,7 @@ const styles = stylex.create({
     alignItems: "center",
     gap: space.sm,
     minWidth: 0,
-    flex: "1 1 280px",
+    flex: "1 1 min(280px, 100%)",
   },
   icon: {
     color: colors.warning,

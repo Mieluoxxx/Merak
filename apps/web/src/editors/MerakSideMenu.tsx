@@ -373,13 +373,13 @@ const styles = stylex.create({
     zIndex: 40,
   },
   submenuCardTurnInto: {
-    width: "216px",
+    width: "min(216px, calc(100dvw - 32px))",
   },
   submenuCardColor: {
-    width: "220px",
+    width: "min(220px, calc(100dvw - 32px))",
   },
   submenuCard: {
-    maxHeight: "min(440px, calc(100vh - 24px))",
+    maxHeight: "min(440px, calc(100dvh - 24px))",
     overflowY: "auto",
     display: "flex",
     flexDirection: "column",
