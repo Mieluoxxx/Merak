@@ -262,7 +262,7 @@ export function createSpaceService(deps: SpaceServiceDeps): SpaceService {
         );
 
       for (const n of nodeRows) {
-        search.removeNode(n.id);
+        await search.removeNode(n.id);
       }
 
       realtime.publish({

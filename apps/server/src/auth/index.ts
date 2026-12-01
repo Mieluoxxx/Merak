@@ -3,8 +3,9 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { organization } from "better-auth/plugins";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { db } from "../db/client.js";
+import { db, dbDialect } from "../db/client.js";
 import * as schema from "../db/schema.js";
+import { pgSchema, sqliteSchema } from "../db/schema.js";
 import { env } from "../env.js";
 import { signupContextStorage } from "./signup-context.js";
 
@@ -14,6 +15,7 @@ export interface CreateAuthOptions {
   secret?: string;
   baseURL?: string;
   trustedOrigins?: string[];
+  dialect?: "sqlite" | "postgres";
 }
 
 function slugifyBase(value: string): string {
@@ -26,16 +28,40 @@ function slugifyBase(value: string): string {
 }
 
 export function createAuth(dbInstance: MerakDb = db, options?: CreateAuthOptions) {
+  const effectiveDialect = options?.dialect ?? dbDialect;
+  const adapterProvider = effectiveDialect === "postgres" ? "pg" : "sqlite";
+  const adapterSchema = effectiveDialect === "postgres" ? pgSchema : sqliteSchema;
+
+  const customSessionCookieName = env.AUTH_COOKIE_NAME;
+  const effectiveSameSite = env.AUTH_COOKIE_SAMESITE ?? "lax";
+  const requireSecureCookie = env.USE_SECURE_COOKIES || effectiveSameSite === "none";
+
   return betterAuth({
     database: drizzleAdapter(dbInstance, {
-      provider: "sqlite",
-      schema,
+      provider: adapterProvider,
+      schema: adapterSchema,
     }),
     secret: options?.secret ?? env.BETTER_AUTH_SECRET,
     baseURL: options?.baseURL ?? env.BETTER_AUTH_URL,
     trustedOrigins: options?.trustedOrigins ?? [...env.CORS_ORIGINS],
     advanced: {
-      useSecureCookies: env.USE_SECURE_COOKIES,
+      // Keep exact `__session` name without `__Secure-` prefix when fronted by Firebase Hosting rewrites.
+      useSecureCookies: customSessionCookieName ? false : requireSecureCookie,
+      defaultCookieAttributes: {
+        httpOnly: true,
+        path: "/",
+        secure: requireSecureCookie,
+        sameSite: effectiveSameSite,
+      },
+      ...(customSessionCookieName
+        ? {
+            cookies: {
+              session_token: {
+                name: customSessionCookieName,
+              },
+            },
+          }
+        : {}),
       ipAddress: {
         ipAddressHeaders: ["x-merak-client-ip"],
       },

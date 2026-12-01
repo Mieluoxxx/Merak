@@ -1,3 +1,5 @@
+import { resolveApiUrl } from "../lib/runtime-config.js";
+
 /**
  * Strict iframe sandbox attribute for HTML Artifacts.
  * MUST NEVER include `allow-same-origin`.
@@ -10,18 +12,25 @@ export const UI_SDK_ARTIFACT_JS_SRC = "/ui-sdk/merak-artifact.js";
 
 const UI_SDK_INJECTABLES = [
   {
+    kind: "style" as const,
     assetPath: UI_SDK_WEB_CSS_HREF,
-    tag: `<link rel="stylesheet" href="${UI_SDK_WEB_CSS_HREF}">`,
   },
   {
+    kind: "style" as const,
     assetPath: UI_SDK_MERAK_CSS_HREF,
-    tag: `<link rel="stylesheet" href="${UI_SDK_MERAK_CSS_HREF}">`,
   },
   {
+    kind: "script" as const,
     assetPath: UI_SDK_ARTIFACT_JS_SRC,
-    tag: `<script src="${UI_SDK_ARTIFACT_JS_SRC}"></script>`,
   },
 ] as const;
+
+function buildUiSdkTag(item: (typeof UI_SDK_INJECTABLES)[number]): string {
+  const resolvedUrl = resolveApiUrl(item.assetPath);
+  return item.kind === "script"
+    ? `<script src="${resolvedUrl}"></script>`
+    : `<link rel="stylesheet" href="${resolvedUrl}">`;
+}
 
 function hasAssetReference(html: string, assetPath: string): boolean {
   const escaped = assetPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -37,7 +46,7 @@ function hasAssetReference(html: string, assetPath: string): boolean {
 export function injectUiSdkIntoHtml(rawHtml: string): string {
   const missingTags = UI_SDK_INJECTABLES.filter(
     (item) => !hasAssetReference(rawHtml, item.assetPath),
-  ).map((item) => item.tag);
+  ).map(buildUiSdkTag);
 
   if (missingTags.length === 0) {
     return rawHtml;

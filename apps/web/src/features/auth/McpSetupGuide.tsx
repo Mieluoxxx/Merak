@@ -14,6 +14,7 @@ import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { Check, Copy, Terminal } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { getApiOrigin } from "../../lib/runtime-config.js";
 
 export interface McpSetupGuideProps {
   rawToken?: string | null;
@@ -484,10 +485,7 @@ export function McpSetupGuide({
     };
   }, []);
 
-  const endpointUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}${API_ROUTES.mcp}`
-      : `http://localhost:3000${API_ROUTES.mcp}`;
+  const endpointUrl = `${getApiOrigin()}${API_ROUTES.mcp}`;
   const hasLiveToken = Boolean(rawToken);
   const effectiveToken = rawToken ?? "<YOUR_MERAK_MCP_TOKEN>";
 

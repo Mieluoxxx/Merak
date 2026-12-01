@@ -6,6 +6,7 @@ import {
   useBlockNoteEditor,
   useExtension,
 } from "@blocknote/react";
+import { resolveApiUrl } from "../lib/runtime-config.js";
 import {
   AlignCenter,
   AlignLeft,
@@ -265,7 +266,7 @@ function MerakImageBlockView({
   const handleDownload = useCallback(() => {
     if (!url) return;
     const link = document.createElement("a");
-    link.href = url;
+    link.href = resolveApiUrl(url);
     link.download = name || "image";
     link.rel = "noopener noreferrer";
     document.body.appendChild(link);
@@ -404,7 +405,7 @@ function MerakImageBlockView({
         style={frameStyle}
       >
         <img
-          src={url}
+          src={resolveApiUrl(url)}
           alt={caption || name || "Document image"}
           className="merak-image-el"
           data-uploading={isUploading ? "true" : undefined}
@@ -562,7 +563,7 @@ function MerakImageBlockView({
 
       <MerakImageLightbox
         open={lightboxOpen}
-        url={url}
+        url={resolveApiUrl(url)}
         alt={caption || name || "Document image"}
         caption={caption}
         filename={name || "image"}

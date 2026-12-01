@@ -1,3 +1,5 @@
+import { resolveApiUrl } from "./runtime-config";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly details: unknown;
@@ -19,7 +21,7 @@ export async function apiFetch<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     ...init,
     headers,
     credentials: "include",

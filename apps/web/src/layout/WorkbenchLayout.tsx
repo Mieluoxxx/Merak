@@ -1,4 +1,4 @@
-import type { NodeDetailDto, NodeType, SpaceDto } from "@merak/shared";
+import { API_ROUTES, type NodeDetailDto, type NodeType, type SpaceDto } from "@merak/shared";
 import {
   Badge,
   Button,
@@ -27,6 +27,7 @@ import {
 } from "../features/agent/bridge.js";
 import {
   createNode,
+  createWsTicket,
   fetchCurrentActor,
   fetchSpaces,
   workspaceQueryKeys,
@@ -35,6 +36,11 @@ import { AdminAccessPanel } from "../features/auth/AdminAccessPanel.js";
 import { McpTokensPanel } from "../features/auth/McpTokensPanel.js";
 import { MediaGalleryView } from "../features/gallery/MediaGalleryView.js";
 import { CommandPalette } from "../features/search/CommandPalette.js";
+import {
+  API_BASE_URL,
+  EXPLICIT_WS_URL,
+  resolveWsBaseUrl,
+} from "../lib/runtime-config.js";
 import {
   useWorkspaceRealtime,
   type EditingSessionContext,
@@ -527,9 +533,24 @@ export function WorkbenchLayout({
     return [...ids];
   }, [activeSpaceId, spaces]);
 
+  const serverWsUrl = meQuery.data?.wsUrl ?? null;
+  const resolvedWsUrl = resolveWsBaseUrl(API_ROUTES.ws, serverWsUrl);
+  const needsWsTicket = Boolean(serverWsUrl || EXPLICIT_WS_URL || API_BASE_URL);
+  const realtimeReady =
+    Boolean(EXPLICIT_WS_URL || API_BASE_URL) || !meQuery.isPending;
+
   const realtime = useWorkspaceRealtime({
     spaceIds: subscribedSpaceIds,
-    enabled: realtimeEnabled && subscribedSpaceIds.length > 0,
+    enabled: realtimeEnabled && subscribedSpaceIds.length > 0 && realtimeReady,
+    url: resolvedWsUrl,
+    resolveUrl: needsWsTicket
+      ? async () => {
+          const { ticket } = await createWsTicket();
+          const target = new URL(resolvedWsUrl);
+          target.searchParams.set("ticket", ticket);
+          return target.toString();
+        }
+      : undefined,
     editingNodeId: editingContext?.editingNodeId ?? selectedNodeId,
     localVersion: editingContext?.localVersion ?? null,
     isDirty: editingContext?.isDirty ?? false,

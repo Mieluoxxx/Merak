@@ -73,7 +73,7 @@ export function mountCoreRoutes(
 
   // Enforce instance registration mode & invite codes before delegating sign-up to Better Auth.
   app.post(`${API_ROUTES.authBase}/sign-up/*`, async (c) => {
-    const config = services.admin.getPublicAuthConfig();
+    const config = await services.admin.getPublicAuthConfig();
     const rawInviteCode = await extractInviteCodeFromRequest(
       c.req.raw,
       c.req.header("x-merak-invite-code"),
@@ -105,7 +105,7 @@ export function mountCoreRoutes(
             403,
           );
         }
-        reserved = services.admin.reserveInviteCode(rawInviteCode);
+        reserved = await services.admin.reserveInviteCode(rawInviteCode);
         if (!reserved) {
           return c.json(
             {
@@ -117,7 +117,7 @@ export function mountCoreRoutes(
           );
         }
       } else if (rawInviteCode) {
-        reserved = services.admin.reserveInviteCode(rawInviteCode);
+        reserved = await services.admin.reserveInviteCode(rawInviteCode);
         if (!reserved) {
           return c.json(
             {
@@ -146,7 +146,7 @@ export function mountCoreRoutes(
       );
     } finally {
       if (signupCtx.inviteCodeId && !signupCtx.inviteConsumed) {
-        services.admin.releaseInviteCode(signupCtx.inviteCodeId);
+        await services.admin.releaseInviteCode(signupCtx.inviteCodeId);
       }
     }
   });
@@ -165,6 +165,7 @@ export function mountCoreRoutes(
 
   const protectedPatterns = [
     API_ROUTES.me,
+    API_ROUTES.wsTicket,
     API_ROUTES.adminSettings,
     API_ROUTES.adminInviteCodes,
     `${API_ROUTES.adminInviteCodes}/*`,

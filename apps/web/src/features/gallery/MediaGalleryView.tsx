@@ -1,4 +1,5 @@
 import { API_ROUTES, type MediaWithRefsDto, type SpaceDto } from "@merak/shared";
+import { resolveApiUrl } from "../../lib/runtime-config.js";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -553,7 +554,7 @@ export function MediaGalleryView({
                 <div {...stylex.props(styles.previewBox)}>
                   {isImage ? (
                     <img
-                      src={mediaUrl}
+                      src={resolveApiUrl(mediaUrl)}
                       alt={item.filename}
                       loading="lazy"
                       {...stylex.props(styles.previewImage)}

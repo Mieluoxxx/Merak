@@ -10,7 +10,7 @@ import {
 } from "@merak/shared";
 import Database from "better-sqlite3";
 import { env } from "../env.js";
-import { ConflictError, ForbiddenError, NotFoundError } from "./errors.js";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "./errors.js";
 import type { AuthContext, BackupService } from "./types.js";
 
 const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
@@ -18,7 +18,7 @@ const SCHEDULER_POLL_MS = 15 * 60 * 1000;
 const STARTUP_CHECK_DELAY_MS = 15 * 1000;
 
 export interface BackupServiceDeps {
-  sqlite: InstanceType<typeof Database>;
+  sqlite: InstanceType<typeof Database> | null;
   dbPath?: string;
   mediaDir?: string;
   backupDir?: string;
@@ -293,7 +293,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   const sqlite = deps.sqlite;
   const mediaDir = deps.mediaDir ?? env.MEDIA_DIR;
   const backupDir = deps.backupDir ?? env.BACKUP_DIR;
-  const enabled = deps.enabled ?? env.BACKUP_ENABLED;
+  const enabled = Boolean(sqlite) && (deps.enabled ?? env.BACKUP_ENABLED);
   const intervalHours = deps.intervalHours ?? env.BACKUP_INTERVAL_HOURS;
   const retentionCount = deps.retentionCount ?? env.BACKUP_RETENTION_COUNT;
 
@@ -316,6 +316,12 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   }
 
   async function executeBackup(trigger: BackupTrigger): Promise<BackupSnapshotDto> {
+    if (!sqlite) {
+      throw new BadRequestError(
+        "Built-in SQLite backups are disabled when DB_PROVIDER=postgres. Use Supabase / Cloud SQL backups or pg_dump instead.",
+      );
+    }
+
     await fsp.mkdir(snapshotsDir, { recursive: true });
     const snapshotId = formatSnapshotId(trigger);
     const tmpDir = path.join(snapshotsDir, `.tmp-${snapshotId}`);
@@ -365,6 +371,11 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   }
 
   async function runSerializedBackup(trigger: BackupTrigger): Promise<BackupSnapshotDto> {
+    if (!sqlite) {
+      throw new BadRequestError(
+        "Built-in SQLite backups are disabled when DB_PROVIDER=postgres. Use Supabase / Cloud SQL backups or pg_dump instead.",
+      );
+    }
     if (activeBackupPromise) {
       throw new ConflictError("A backup job is already in progress");
     }
@@ -378,7 +389,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   }
 
   async function checkAndRunScheduledBackup(): Promise<void> {
-    if (activeBackupPromise) return;
+    if (!sqlite || activeBackupPromise) return;
     try {
       const existing = await readSnapshotsFromDisk(snapshotsDir);
       const latestMs = existing[0] ? Date.parse(existing[0].createdAt) : 0;
@@ -397,6 +408,24 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
   return {
     async getOverview(ctx: AuthContext): Promise<BackupOverviewDto> {
       assertInstanceAdmin(ctx);
+      if (!sqlite) {
+        return {
+          enabled: false,
+          running: false,
+          backupDir: "Managed externally (PostgreSQL / Object Storage)",
+          intervalHours,
+          retentionCount,
+          lastBackupAt: null,
+          lastError: null,
+          mediaArchiveFiles: 0,
+          mediaArchiveBytes: 0,
+          snapshots: [],
+          managedMode: true,
+          dbProvider: env.DB_PROVIDER,
+          storageProvider: env.STORAGE_PROVIDER,
+        };
+      }
+
       const [snapshots, mediaFiles] = await Promise.all([
         readSnapshotsFromDisk(snapshotsDir),
         collectFilesRecursive(backupMediaDir),
@@ -413,6 +442,9 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
         mediaArchiveFiles: mediaFiles.length,
         mediaArchiveBytes,
         snapshots,
+        managedMode: false,
+        dbProvider: "sqlite",
+        storageProvider: env.STORAGE_PROVIDER,
       };
     },
 
@@ -435,6 +467,9 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
       snapshotId: string,
     ): Promise<{ filePath: string; filename: string; sizeBytes: number; sha256: string }> {
       assertInstanceAdmin(ctx);
+      if (!sqlite) {
+        throw new NotFoundError("Backup snapshot not found");
+      }
       const dir = resolveSnapshotDir(snapshotsDir, snapshotId);
       const filePath = path.join(dir, "merak.db");
       const manifestPath = path.join(dir, "manifest.json");
@@ -457,6 +492,9 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
 
     async deleteSnapshot(ctx: AuthContext, snapshotId: string): Promise<void> {
       assertInstanceAdmin(ctx);
+      if (!sqlite) {
+        throw new NotFoundError("Backup snapshot not found");
+      }
       const dir = resolveSnapshotDir(snapshotsDir, snapshotId);
       try {
         const stat = await fsp.stat(dir);
@@ -470,7 +508,7 @@ export function createBackupService(deps: BackupServiceDeps): BackupService {
     },
 
     startScheduler(): void {
-      if (!enabled) return;
+      if (!sqlite || !enabled) return;
       if (startupTimer || pollTimer) return;
 
       startupTimer = setTimeout(() => {

@@ -9,8 +9,9 @@ import {
   registrationModeSchema,
 } from "@merak/shared";
 import type Database from "better-sqlite3";
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
+import type pg from "pg";
 import type { MerakDb } from "../auth/index.js";
 import * as schema from "../db/schema.js";
 import { env } from "../env.js";
@@ -39,17 +40,27 @@ function assertInstanceAdmin(ctx: AuthContext): void {
 
 export interface AdminServiceDeps {
   db: MerakDb;
-  sqlite: InstanceType<typeof Database>;
+  sqlite?: InstanceType<typeof Database> | null;
+  pgPool?: pg.Pool | null;
 }
 
 export function createAdminService(deps: AdminServiceDeps): AdminService {
-  const { db, sqlite } = deps;
+  const { db, sqlite, pgPool } = deps;
 
-  function readRegistrationSetting(): { mode: RegistrationMode; updatedAt: string | null } {
-    const row = sqlite
-      .prepare(`SELECT value, updated_at AS updatedAt FROM app_settings WHERE key = ?`)
-      .get(REGISTRATION_MODE_KEY) as { value?: string; updatedAt?: string } | undefined;
+  async function readRegistrationSetting(): Promise<{
+    mode: RegistrationMode;
+    updatedAt: string | null;
+  }> {
+    const rows = await db
+      .select({
+        value: schema.appSettings.value,
+        updatedAt: schema.appSettings.updatedAt,
+      })
+      .from(schema.appSettings)
+      .where(eq(schema.appSettings.key, REGISTRATION_MODE_KEY))
+      .limit(1);
 
+    const row = rows[0];
     const parsed = registrationModeSchema.safeParse(row?.value);
     return {
       mode: parsed.success ? parsed.data : env.DEFAULT_REGISTRATION_MODE,
@@ -57,17 +68,19 @@ export function createAdminService(deps: AdminServiceDeps): AdminService {
     };
   }
 
-  function countUsers(): number {
-    const row = sqlite.prepare("SELECT COUNT(*) AS count FROM user").get() as
-      | { count: number }
-      | undefined;
-    return Number(row?.count ?? 0);
+  async function countUsers(): Promise<number> {
+    const rows = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(schema.user);
+    return Number(rows[0]?.count ?? 0);
   }
 
   return {
-    getPublicAuthConfig(): PublicAuthConfigDto {
-      const { mode } = readRegistrationSetting();
-      const userCount = countUsers();
+    async getPublicAuthConfig(): Promise<PublicAuthConfigDto> {
+      const [{ mode }, userCount] = await Promise.all([
+        readRegistrationSetting(),
+        countUsers(),
+      ]);
       return {
         mode,
         bootstrapRequired: userCount === 0,
@@ -76,10 +89,13 @@ export function createAdminService(deps: AdminServiceDeps): AdminService {
 
     async getAdminSettings(ctx: AuthContext): Promise<AdminSettingsDto> {
       assertInstanceAdmin(ctx);
-      const { mode, updatedAt } = readRegistrationSetting();
+      const [{ mode, updatedAt }, userCount] = await Promise.all([
+        readRegistrationSetting(),
+        countUsers(),
+      ]);
       return {
         registrationMode: mode,
-        userCount: countUsers(),
+        userCount,
         updatedAt,
       };
     },
@@ -90,19 +106,24 @@ export function createAdminService(deps: AdminServiceDeps): AdminService {
     ): Promise<AdminSettingsDto> {
       assertInstanceAdmin(ctx);
       const now = new Date().toISOString();
-      sqlite
-        .prepare(
-          `INSERT INTO app_settings (key, value, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT(key) DO UPDATE SET
-             value = excluded.value,
-             updated_at = excluded.updated_at`,
-        )
-        .run(REGISTRATION_MODE_KEY, mode, now);
+      await db
+        .insert(schema.appSettings)
+        .values({
+          key: REGISTRATION_MODE_KEY,
+          value: mode,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: schema.appSettings.key,
+          set: {
+            value: mode,
+            updatedAt: now,
+          },
+        });
 
       return {
         registrationMode: mode,
-        userCount: countUsers(),
+        userCount: await countUsers(),
         updatedAt: now,
       };
     },
@@ -238,67 +259,94 @@ export function createAdminService(deps: AdminServiceDeps): AdminService {
       await db.delete(schema.inviteCodes).where(eq(schema.inviteCodes.id, inviteId));
     },
 
-    reserveInviteCode(rawCode: string): ReservedInviteGrant | null {
+    async reserveInviteCode(rawCode: string): Promise<ReservedInviteGrant | null> {
       const normalized = rawCode.trim().toUpperCase();
       if (!normalized) return null;
 
-      const reserveTx = sqlite.transaction((): ReservedInviteGrant | null => {
-        const candidate = sqlite
-          .prepare(
-            `SELECT id, grant_org_id AS grantOrgId, grant_role AS grantRole,
-                    max_uses AS maxUses, used_count AS usedCount, expires_at AS expiresAt
-             FROM invite_codes
-             WHERE UPPER(code) = ?
-             LIMIT 1`,
-          )
-          .get(normalized) as
-          | {
-              id: string;
-              grantOrgId: string | null;
-              grantRole: "member" | "admin";
-              maxUses: number;
-              usedCount: number;
-              expiresAt: string | null;
-            }
-          | undefined;
-
-        if (!candidate) return null;
-        if (candidate.usedCount >= candidate.maxUses) return null;
-        if (candidate.expiresAt) {
-          const expMs = Date.parse(candidate.expiresAt);
-          if (Number.isNaN(expMs) || expMs <= Date.now()) {
-            return null;
-          }
-        }
-
-        const result = sqlite
-          .prepare(
-            `UPDATE invite_codes
-             SET used_count = used_count + 1
-             WHERE id = ? AND used_count < max_uses`,
-          )
-          .run(candidate.id);
-
-        if (result.changes !== 1) return null;
-
+      if (pgPool) {
+        const nowIso = new Date().toISOString();
+        const res = await pgPool.query<{
+          id: string;
+          grantOrgId: string | null;
+          grantRole: "member" | "admin";
+        }>(
+          `UPDATE invite_codes
+           SET used_count = used_count + 1
+           WHERE UPPER(code) = $1
+             AND used_count < max_uses
+             AND (expires_at IS NULL OR expires_at > $2)
+           RETURNING id, grant_org_id AS "grantOrgId", grant_role AS "grantRole"`,
+          [normalized, nowIso],
+        );
+        const updated = res.rows[0];
+        if (!updated) return null;
         return {
-          inviteId: candidate.id,
-          grantOrgId: candidate.grantOrgId,
-          grantRole: candidate.grantRole,
+          inviteId: updated.id,
+          grantOrgId: updated.grantOrgId,
+          grantRole: updated.grantRole,
         };
-      });
+      }
 
-      return reserveTx();
+      if (sqlite) {
+        const reserveTx = sqlite.transaction((): ReservedInviteGrant | null => {
+          const candidate = sqlite
+            .prepare(
+              `SELECT id, grant_org_id AS grantOrgId, grant_role AS grantRole,
+                      max_uses AS maxUses, used_count AS usedCount, expires_at AS expiresAt
+               FROM invite_codes
+               WHERE UPPER(code) = ?
+               LIMIT 1`,
+            )
+            .get(normalized) as
+            | {
+                id: string;
+                grantOrgId: string | null;
+                grantRole: "member" | "admin";
+                maxUses: number;
+                usedCount: number;
+                expiresAt: string | null;
+              }
+            | undefined;
+
+          if (!candidate) return null;
+          if (candidate.usedCount >= candidate.maxUses) return null;
+          if (candidate.expiresAt) {
+            const expMs = Date.parse(candidate.expiresAt);
+            if (Number.isNaN(expMs) || expMs <= Date.now()) {
+              return null;
+            }
+          }
+
+          const result = sqlite
+            .prepare(
+              `UPDATE invite_codes
+               SET used_count = used_count + 1
+               WHERE id = ? AND used_count < max_uses`,
+            )
+            .run(candidate.id);
+
+          if (result.changes !== 1) return null;
+
+          return {
+            inviteId: candidate.id,
+            grantOrgId: candidate.grantOrgId,
+            grantRole: candidate.grantRole,
+          };
+        });
+
+        return reserveTx();
+      }
+
+      return null;
     },
 
-    releaseInviteCode(inviteId: string): void {
-      sqlite
-        .prepare(
-          `UPDATE invite_codes
-           SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END
-           WHERE id = ?`,
-        )
-        .run(inviteId);
+    async releaseInviteCode(inviteId: string): Promise<void> {
+      await db
+        .update(schema.inviteCodes)
+        .set({
+          usedCount: sql`CASE WHEN ${schema.inviteCodes.usedCount} > 0 THEN ${schema.inviteCodes.usedCount} - 1 ELSE 0 END`,
+        })
+        .where(eq(schema.inviteCodes.id, inviteId));
     },
   };
 }

@@ -1,0 +1,32 @@
+# Merak local Supabase CLI configuration
+# See docs/deploy-supabase.md for hosted & local usage.
+
+project_id = "merak"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[db.migrations]
+enabled = true
+schema_paths = []
+
+[studio]
+enabled = true
+port = 54323
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[storage.buckets.merak-media]
+public = false
+file_size_limit = "50MiB"

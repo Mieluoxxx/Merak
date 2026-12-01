@@ -143,6 +143,7 @@ export interface MediaService {
 }
 
 export interface SearchService {
+  ensureReady?(): Promise<void>;
   search(
     ctx: AuthContext,
     query: string,
@@ -156,8 +157,8 @@ export interface SearchService {
     title: string;
     content: string;
     properties?: NodeProperties;
-  }): void;
-  removeNode(nodeId: string): void;
+  }): Promise<void> | void;
+  removeNode(nodeId: string): Promise<void> | void;
 }
 
 export interface McpTokenService {
@@ -218,7 +219,7 @@ export interface ReservedInviteGrant {
 }
 
 export interface AdminService {
-  getPublicAuthConfig(): PublicAuthConfigDto;
+  getPublicAuthConfig(): Promise<PublicAuthConfigDto>;
   getAdminSettings(ctx: AuthContext): Promise<AdminSettingsDto>;
   updateRegistrationMode(
     ctx: AuthContext,
@@ -230,8 +231,8 @@ export interface AdminService {
     input: CreateInviteCodeInput,
   ): Promise<InviteCodeDto>;
   deleteInviteCode(ctx: AuthContext, inviteId: string): Promise<void>;
-  reserveInviteCode(rawCode: string): ReservedInviteGrant | null;
-  releaseInviteCode(inviteId: string): void;
+  reserveInviteCode(rawCode: string): Promise<ReservedInviteGrant | null>;
+  releaseInviteCode(inviteId: string): Promise<void>;
 }
 
 export interface BackupService {

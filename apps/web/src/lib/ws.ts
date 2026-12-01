@@ -9,6 +9,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceQueryKeys } from "../features/api/workspace-api.js";
 import type { StaleConflictEvent } from "../layout/StaleConflictBanner.js";
+import { resolveWsBaseUrl } from "./runtime-config.js";
 
 export { StaleConflictBanner, type StaleConflictBannerProps, type StaleConflictEvent } from "../layout/StaleConflictBanner.js";
 
@@ -26,10 +27,12 @@ export interface WebSocketLike {
 
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
+const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 
 export interface MerakWsClientOptions {
   url?: string;
+  resolveUrl?: () => Promise<string> | string;
   heartbeatIntervalMs?: number;
   baseReconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
@@ -37,12 +40,7 @@ export interface MerakWsClientOptions {
 }
 
 export function resolveWsUrl(path: string = API_ROUTES.ws): string {
-  if (/^wss?:\/\//.test(path)) return path;
-  if (typeof window === "undefined") {
-    return `ws://localhost:3000${path}`;
-  }
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}${path}`;
+  return resolveWsBaseUrl(path);
 }
 
 export function computeReconnectDelay(
@@ -60,6 +58,7 @@ export function computeReconnectDelay(
 
 export class MerakWsClient {
   private readonly url: string;
+  private readonly resolveUrl?: () => Promise<string> | string;
   private readonly heartbeatIntervalMs: number;
   private readonly baseReconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
@@ -70,6 +69,8 @@ export class MerakWsClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
   private manuallyClosed = false;
+  private connectToken = 0;
+  private pendingResolve = false;
   private state: WsConnectionState = "idle";
 
   private readonly subscribedSpaces = new Set<string>();
@@ -78,6 +79,7 @@ export class MerakWsClient {
 
   constructor(options: MerakWsClientOptions = {}) {
     this.url = options.url ?? resolveWsUrl(API_ROUTES.ws);
+    this.resolveUrl = options.resolveUrl;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 25_000;
     this.baseReconnectDelayMs = options.baseReconnectDelayMs ?? 500;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30_000;
@@ -94,12 +96,46 @@ export class MerakWsClient {
   }
 
   connect(): void {
-    if (this.socket && this.socket.readyState === WS_OPEN) return;
+    if (
+      this.socket &&
+      (this.socket.readyState === WS_OPEN || this.socket.readyState === WS_CONNECTING)
+    ) {
+      return;
+    }
+    if (this.pendingResolve) return;
     this.manuallyClosed = false;
     this.clearReconnectTimer();
     this.setState(this.reconnectAttempt > 0 ? "reconnecting" : "connecting");
 
-    const ws = this.createWebSocket(this.url);
+    const token = ++this.connectToken;
+    if (!this.resolveUrl) {
+      this.attachSocket(this.url);
+      return;
+    }
+
+    this.pendingResolve = true;
+    void Promise.resolve()
+      .then(() => this.resolveUrl?.())
+      .then(
+        (resolvedUrl) => {
+          this.pendingResolve = false;
+          if (this.manuallyClosed || token !== this.connectToken) {
+            return;
+          }
+          this.attachSocket(resolvedUrl || this.url);
+        },
+        () => {
+          this.pendingResolve = false;
+          if (this.manuallyClosed || token !== this.connectToken) {
+            return;
+          }
+          this.scheduleReconnect();
+        },
+      );
+  }
+
+  private attachSocket(targetUrl: string): void {
+    const ws = this.createWebSocket(targetUrl);
     this.socket = ws;
 
     ws.onopen = () => {
@@ -144,6 +180,8 @@ export class MerakWsClient {
   }
 
   disconnect(): void {
+    this.connectToken += 1;
+    this.pendingResolve = false;
     this.manuallyClosed = true;
     this.clearReconnectTimer();
     this.stopHeartbeat();
@@ -348,6 +386,7 @@ export interface UseWorkspaceRealtimeOptions extends EditingSessionContext {
   spaceIds: readonly string[];
   enabled?: boolean;
   url?: string;
+  resolveUrl?: () => Promise<string> | string;
   onEvent?: (event: WsServerEvent) => void;
   onReloadNode?: (nodeId: string) => void | Promise<void>;
 }
@@ -367,6 +406,7 @@ export function useWorkspaceRealtime(
     spaceIds,
     enabled = true,
     url,
+    resolveUrl,
     editingNodeId = null,
     localVersion = null,
     isDirty = false,
@@ -388,9 +428,12 @@ export function useWorkspaceRealtime(
     currentUserId,
   });
   const onEventRef = useRef(onEvent);
+  const resolveUrlRef = useRef(resolveUrl);
 
   editingRef.current = { editingNodeId, localVersion, isDirty, currentUserId };
   onEventRef.current = onEvent;
+  resolveUrlRef.current = resolveUrl;
+  const hasResolveUrl = Boolean(resolveUrl);
 
   // Clear conflict when navigating to a different node
   useEffect(() => {
@@ -405,7 +448,12 @@ export function useWorkspaceRealtime(
       return;
     }
 
-    const client = new MerakWsClient({ url });
+    const client = new MerakWsClient({
+      url,
+      resolveUrl: hasResolveUrl
+        ? () => resolveUrlRef.current?.() ?? url ?? resolveWsUrl(API_ROUTES.ws)
+        : undefined,
+    });
     clientRef.current = client;
 
     const unsubState = client.onStateChange((state) => {
@@ -446,7 +494,7 @@ export function useWorkspaceRealtime(
         clientRef.current = null;
       }
     };
-  }, [enabled, url, queryClient]);
+  }, [enabled, hasResolveUrl, url, queryClient]);
 
   useEffect(() => {
     if (!enabled || !clientRef.current) return;

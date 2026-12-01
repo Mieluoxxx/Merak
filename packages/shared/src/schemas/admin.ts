@@ -19,8 +19,16 @@ export const currentActorDtoSchema = z.object({
   orgId: z.string(),
   role: z.string(),
   isAdmin: z.boolean(),
+  wsUrl: z.string().nullable().optional(),
 });
 export type CurrentActorDto = z.infer<typeof currentActorDtoSchema>;
+
+export const wsTicketResponseDtoSchema = z.object({
+  ticket: z.string(),
+  expiresAt: z.string(),
+  wsUrl: z.string().nullable().optional(),
+});
+export type WsTicketResponseDto = z.infer<typeof wsTicketResponseDtoSchema>;
 
 export const inviteCodeDtoSchema = z.object({
   id: z.string(),
@@ -86,6 +94,9 @@ export const backupOverviewDtoSchema = z.object({
   mediaArchiveFiles: z.number().int().nonnegative(),
   mediaArchiveBytes: z.number().int().nonnegative(),
   snapshots: z.array(backupSnapshotDtoSchema),
+  managedMode: z.boolean().optional(),
+  dbProvider: z.enum(["sqlite", "postgres"]).optional(),
+  storageProvider: z.enum(["local", "supabase", "gcs"]).optional(),
 });
 export type BackupOverviewDto = z.infer<typeof backupOverviewDtoSchema>;
 

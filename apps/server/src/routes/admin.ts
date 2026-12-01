@@ -5,9 +5,12 @@ import {
   createInviteCodeInputSchema,
   type CurrentActorDto,
   updateAdminSettingsInputSchema,
+  type WsTicketResponseDto,
 } from "@merak/shared";
 import type { Hono } from "hono";
 import { getAuthContext } from "../auth/middleware.js";
+import { createWsTicket } from "../auth/ws-ticket.js";
+import { env } from "../env.js";
 import type { AppServices } from "../services/types.js";
 import { parseJsonBody } from "./validation.js";
 
@@ -16,8 +19,8 @@ export function mountAdminRoutes(
   services: AppServices,
 ): void {
   // Public registration policy endpoint consumed by AuthScreen before login.
-  app.get(API_ROUTES.authConfig, (c) => {
-    const config = services.admin.getPublicAuthConfig();
+  app.get(API_ROUTES.authConfig, async (c) => {
+    const config = await services.admin.getPublicAuthConfig();
     return c.json(config, 200, {
       "Cache-Control": "no-store",
     });
@@ -32,8 +35,23 @@ export function mountAdminRoutes(
       orgId: ctx.orgId,
       role: ctx.role,
       isAdmin: ctx.isAdmin,
+      wsUrl: env.PUBLIC_WS_URL ?? null,
     };
     return c.json(payload);
+  });
+
+  // Short-lived stateless WebSocket ticket for cross-origin / Firebase Hosting deployments.
+  app.post(API_ROUTES.wsTicket, (c) => {
+    const ctx = getAuthContext(c);
+    const issued = createWsTicket(ctx);
+    const payload: WsTicketResponseDto = {
+      ticket: issued.ticket,
+      expiresAt: issued.expiresAt,
+      wsUrl: env.PUBLIC_WS_URL ?? null,
+    };
+    return c.json(payload, 200, {
+      "Cache-Control": "no-store",
+    });
   });
 
   app.get(API_ROUTES.adminSettings, async (c) => {

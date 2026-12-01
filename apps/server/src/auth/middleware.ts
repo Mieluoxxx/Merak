@@ -5,6 +5,7 @@ import * as schema from "../db/schema.js";
 import { ForbiddenError, UnauthorizedError } from "../services/errors.js";
 import type { AuthContext, McpTokenService } from "../services/types.js";
 import type { AuthInstance, MerakDb } from "./index.js";
+import { verifyWsTicket } from "./ws-ticket.js";
 
 export interface AuthMiddlewareDeps {
   auth: AuthInstance;
@@ -60,7 +61,7 @@ function extractBearerToken(headers: Headers): string | null {
 export async function resolveAuthFromHeaders(
   headers: Headers,
   deps: AuthMiddlewareDeps,
-  opts?: { queryToken?: string | null },
+  opts?: { queryToken?: string | null; wsTicket?: string | null },
 ): Promise<AuthContext | null> {
   const bearerToken = extractBearerToken(headers);
   if (bearerToken) {
@@ -68,6 +69,10 @@ export async function resolveAuthFromHeaders(
       return deps.mcpTokens.verifyRawToken(bearerToken);
     }
     return null;
+  }
+
+  if (opts?.wsTicket && opts.wsTicket.startsWith("wst_")) {
+    return verifyWsTicket(opts.wsTicket);
   }
 
   if (opts?.queryToken && opts.queryToken.startsWith("mrk_")) {
