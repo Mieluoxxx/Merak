@@ -8,9 +8,16 @@ import { MERAK_ARTIFACT_CSS, MERAK_ARTIFACT_JS, UI_SDK_MANIFEST } from "@merak/u
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
+import type pg from "pg";
 import { ZodError } from "zod";
 import { auth, type AuthInstance, type MerakDb } from "./auth/index.js";
-import { db, sqlite } from "./db/client.js";
+import {
+  checkDatabaseHealth,
+  db,
+  dbDialect,
+  pgPool,
+  sqlite,
+} from "./db/client.js";
 import { env } from "./env.js";
 import { mountMcpRoutes } from "./mcp/index.js";
 import { createRateLimitMiddleware } from "./middleware/rate-limit.js";
@@ -38,6 +45,7 @@ export interface CreateAppOptions {
   auth?: AuthInstance;
   db?: MerakDb;
   sqlite?: typeof sqlite;
+  pgPool?: pg.Pool | null;
   enableWs?: boolean;
   serveStatic?: boolean;
 }
@@ -50,7 +58,8 @@ export function createServerApp(options?: CreateAppOptions): {
   services: CreatedAppServices;
 } {
   const app = new Hono();
-  const sqliteInstance = options?.sqlite ?? sqlite;
+  const sqliteInstance = options?.sqlite !== undefined ? options.sqlite : sqlite;
+  const pgPoolInstance = options?.pgPool !== undefined ? options.pgPool : pgPool;
   const dbInstance = options?.db ?? db;
   const authInstance = options?.auth ?? auth;
   const services: CreatedAppServices =
@@ -58,7 +67,8 @@ export function createServerApp(options?: CreateAppOptions): {
     createServices({
       db: dbInstance,
       sqlite: sqliteInstance,
-      mediaDir: env.MEDIA_DIR,
+      pgPool: pgPoolInstance,
+      dialect: options?.pgPool ? "postgres" : options?.sqlite ? "sqlite" : dbDialect,
     });
 
   // Baseline security headers (media downloads and UI SDK set their own tailored headers).
@@ -209,13 +219,20 @@ export function createServerApp(options?: CreateAppOptions): {
     return c.json({ error: err.message || "Internal Server Error" }, 500);
   });
 
-  app.get(API_ROUTES.health, (c) => {
-    const row = sqliteInstance.prepare("SELECT 1 AS ok").get() as { ok: number } | undefined;
-    return c.json({
-      ok: row?.ok === 1,
-      db: "sqlite",
-      timestamp: new Date().toISOString(),
+  app.get(API_ROUTES.health, async (c) => {
+    const status = await checkDatabaseHealth({
+      sqlite: sqliteInstance,
+      pgPool: pgPoolInstance,
     });
+    return c.json(
+      {
+        ok: status.ok,
+        db: status.db,
+        storage: env.STORAGE_PROVIDER,
+        timestamp: new Date().toISOString(),
+      },
+      status.ok ? 200 : 503,
+    );
   });
 
   // Public read-only UI SDK assets shared by main app and sandboxed HTML Artifacts.

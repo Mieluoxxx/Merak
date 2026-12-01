@@ -41,5 +41,6 @@ export const API_ROUTES = {
   uiSdkJs: "/ui-sdk/merak-artifact.js",
   uiSdkManifest: "/ui-sdk/manifest.json",
   ws: "/ws",
+  wsTicket: "/api/ws-ticket",
   mcp: "/mcp",
 } as const;

@@ -13,6 +13,7 @@ import {
   serializeExcalidrawDocument,
 } from "./excalidrawHelpers.js";
 import { formatMediaUrl, useGlobalSaveShortcut } from "./shared.js";
+import { resolveApiUrl } from "../lib/runtime-config.js";
 
 const DEBOUNCE_MS = 300;
 
@@ -259,18 +260,28 @@ export function ExcalidrawEditor({
   );
 
   // Cast initialData cleanly for Excalidraw's strict internal branded types.
-  const initialData = useMemo(
-    () =>
-      ({
-        elements: initialDoc.elements,
-        appState: {
-          ...initialDoc.appState,
-          theme,
-        },
-        files: initialDoc.files,
-      }) as unknown as Parameters<typeof Excalidraw>[0]["initialData"],
-    [initialDoc, theme],
-  );
+  const initialData = useMemo(() => {
+    const hydratedFiles = Object.fromEntries(
+      Object.entries(initialDoc.files).map(([fileId, rawEntry]) => {
+        if (rawEntry && typeof rawEntry === "object") {
+          const entry = rawEntry as Record<string, unknown>;
+          if (typeof entry.dataURL === "string" && entry.dataURL.startsWith("/api/media/")) {
+            return [fileId, { ...entry, dataURL: resolveApiUrl(entry.dataURL) }];
+          }
+        }
+        return [fileId, rawEntry];
+      }),
+    );
+
+    return ({
+      elements: initialDoc.elements,
+      appState: {
+        ...initialDoc.appState,
+        theme,
+      },
+      files: hydratedFiles,
+    }) as unknown as Parameters<typeof Excalidraw>[0]["initialData"];
+  }, [initialDoc, theme]);
 
   return (
     <section

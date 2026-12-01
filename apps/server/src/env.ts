@@ -5,6 +5,11 @@ import { z } from "zod";
 
 export const DEV_BETTER_AUTH_SECRET = "merak-dev-secret-change-in-production-32chars";
 
+export type DbProvider = "sqlite" | "postgres";
+export type StorageProvider = "local" | "supabase" | "gcs";
+export type DatabaseSslMode = "auto" | "disable" | "require" | "no-verify";
+export type AuthCookieSameSite = "lax" | "strict" | "none";
+
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const repoWebDistCandidate = path.resolve(currentDir, "../../../web/dist");
 const cwdWebDistCandidate = path.resolve(process.cwd(), "apps/web/dist");
@@ -33,6 +38,11 @@ function stripTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
+function normalizeOptionalString(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 function resolveDefaultStaticDir(): string | undefined {
   if (fs.existsSync(repoWebDistCandidate)) return repoWebDistCandidate;
   if (fs.existsSync(cwdWebDistCandidate)) return cwdWebDistCandidate;
@@ -46,18 +56,40 @@ const envSchema = z.object({
   HOST: z.string().trim().min(1).default("0.0.0.0"),
   PORT: z.coerce.number().int().positive().default(3000),
   DATA_DIR: z.string().default(dataDirDefault),
+  DB_PROVIDER: z.enum(["sqlite", "postgres"]).optional(),
   DB_PATH: z.string().optional(),
+  DATABASE_URL: z.string().optional(),
+  DATABASE_SSL: z.enum(["auto", "disable", "require", "no-verify"]).default("auto"),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DATABASE_AUTO_MIGRATE: z.string().optional(),
+  CLOUD_SQL_CONNECTION_NAME: z.string().optional(),
+  STORAGE_PROVIDER: z.enum(["local", "supabase", "gcs"]).optional(),
   MEDIA_DIR: z.string().optional(),
+  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().optional(),
+  SUPABASE_SECRET_KEY: z.string().optional(),
+  SUPABASE_STORAGE_BUCKET: z.string().optional(),
+  SUPABASE_STORAGE_AUTO_CREATE_BUCKET: z.string().optional(),
+  GCS_BUCKET: z.string().optional(),
+  FIREBASE_STORAGE_BUCKET: z.string().optional(),
+  GCS_KEY_PREFIX: z.string().optional(),
+  GCS_PROJECT_ID: z.string().optional(),
+  GCS_CREDENTIALS_JSON: z.string().optional(),
+  STORAGE_EMULATOR_HOST: z.string().optional(),
   BACKUP_DIR: z.string().optional(),
   BACKUP_ENABLED: z.string().optional(),
   BACKUP_INTERVAL_HOURS: z.coerce.number().min(0.25).max(24 * 30).default(6),
   BACKUP_RETENTION_COUNT: z.coerce.number().int().min(1).max(365).default(30),
   BETTER_AUTH_SECRET: z.string().min(16).optional(),
   PUBLIC_BASE_URL: z.string().url().optional(),
+  PUBLIC_WS_URL: z.string().optional(),
   BETTER_AUTH_URL: z.string().url().optional(),
   WEB_ORIGIN: z.string().optional(),
   CORS_ORIGINS: z.string().optional(),
   TRUST_PROXY: z.string().optional(),
+  FIREBASE_HOSTING_COOKIE: z.string().optional(),
+  AUTH_COOKIE_NAME: z.string().optional(),
+  AUTH_COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).optional(),
   SERVE_STATIC: z.string().optional(),
   STATIC_DIR: z.string().optional(),
   DEFAULT_REGISTRATION_MODE: z.enum(["open", "invite_only", "closed"]).default("open"),
@@ -91,9 +123,61 @@ if (isProduction) {
   }
 }
 
+const databaseUrl = normalizeOptionalString(parsed.DATABASE_URL);
+const cloudSqlConnectionName = normalizeOptionalString(parsed.CLOUD_SQL_CONNECTION_NAME);
+const dbProvider: DbProvider =
+  parsed.DB_PROVIDER ?? (databaseUrl || cloudSqlConnectionName ? "postgres" : "sqlite");
+
+if (dbProvider === "postgres" && !databaseUrl && !cloudSqlConnectionName) {
+  throw new Error(
+    "DATABASE_URL (or CLOUD_SQL_CONNECTION_NAME) is required when DB_PROVIDER=postgres.",
+  );
+}
+
+const supabaseUrl = parsed.SUPABASE_URL ? stripTrailingSlash(parsed.SUPABASE_URL) : undefined;
+const supabaseKey =
+  normalizeOptionalString(parsed.SUPABASE_SERVICE_ROLE_KEY) ??
+  normalizeOptionalString(parsed.SUPABASE_SECRET_KEY);
+const supabaseBucket = normalizeOptionalString(parsed.SUPABASE_STORAGE_BUCKET) ?? "merak-media";
+const supabaseAutoCreateBucket = parseBooleanFlag(
+  parsed.SUPABASE_STORAGE_AUTO_CREATE_BUCKET,
+  true,
+);
+
+const gcsBucket =
+  normalizeOptionalString(parsed.GCS_BUCKET) ??
+  normalizeOptionalString(parsed.FIREBASE_STORAGE_BUCKET);
+const gcsKeyPrefix = (normalizeOptionalString(parsed.GCS_KEY_PREFIX) ?? "media").replace(
+  /^\/+|\/+$/g,
+  "",
+);
+const gcsProjectId = normalizeOptionalString(parsed.GCS_PROJECT_ID);
+const gcsCredentialsJson = normalizeOptionalString(parsed.GCS_CREDENTIALS_JSON);
+const storageEmulatorHost = normalizeOptionalString(parsed.STORAGE_EMULATOR_HOST)
+  ? stripTrailingSlash(normalizeOptionalString(parsed.STORAGE_EMULATOR_HOST)!)
+  : undefined;
+
+const storageProvider: StorageProvider =
+  parsed.STORAGE_PROVIDER ??
+  (gcsBucket ? "gcs" : supabaseUrl && supabaseKey ? "supabase" : "local");
+
+if (storageProvider === "supabase" && (!supabaseUrl || !supabaseKey)) {
+  throw new Error(
+    "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) are required when STORAGE_PROVIDER=supabase.",
+  );
+}
+if (storageProvider === "gcs" && !gcsBucket) {
+  throw new Error(
+    "GCS_BUCKET (or FIREBASE_STORAGE_BUCKET) is required when STORAGE_PROVIDER=gcs.",
+  );
+}
+
 const resolvedDataDir = path.resolve(parsed.DATA_DIR);
 const publicBaseUrl = parsed.PUBLIC_BASE_URL
   ? stripTrailingSlash(parsed.PUBLIC_BASE_URL)
+  : undefined;
+const publicWsUrl = normalizeOptionalString(parsed.PUBLIC_WS_URL)
+  ? stripTrailingSlash(normalizeOptionalString(parsed.PUBLIC_WS_URL)!)
   : undefined;
 const betterAuthUrl = stripTrailingSlash(
   parsed.BETTER_AUTH_URL ?? publicBaseUrl ?? `http://localhost:${parsed.PORT}`,
@@ -113,11 +197,17 @@ const staticDir = parsed.STATIC_DIR
   : resolveDefaultStaticDir();
 const serveStatic = parseBooleanFlag(parsed.SERVE_STATIC, Boolean(staticDir));
 const trustProxy = parseBooleanFlag(parsed.TRUST_PROXY, isProduction);
+const databaseAutoMigrate = parseBooleanFlag(parsed.DATABASE_AUTO_MIGRATE, true);
+const firebaseHostingCookie = parseBooleanFlag(parsed.FIREBASE_HOSTING_COOKIE, false);
+const authCookieName =
+  normalizeOptionalString(parsed.AUTH_COOKIE_NAME) ??
+  (firebaseHostingCookie ? "__session" : undefined);
+const authCookieSameSite = parsed.AUTH_COOKIE_SAMESITE;
 const adminEmails = parseCsvList(parsed.ADMIN_EMAILS).map((email) => email.toLowerCase());
-const backupEnabled = parseBooleanFlag(
-  parsed.BACKUP_ENABLED,
-  parsed.NODE_ENV !== "test",
-);
+const backupEnabled =
+  dbProvider === "sqlite"
+    ? parseBooleanFlag(parsed.BACKUP_ENABLED, parsed.NODE_ENV !== "test")
+    : false;
 const useSecureCookies =
   betterAuthUrl.startsWith("https://") ||
   Boolean(publicBaseUrl?.startsWith("https://"));
@@ -125,12 +215,30 @@ const useSecureCookies =
 export const env = {
   ...parsed,
   isProduction,
+  DB_PROVIDER: dbProvider,
+  DATABASE_URL: databaseUrl,
+  DATABASE_AUTO_MIGRATE: databaseAutoMigrate,
+  CLOUD_SQL_CONNECTION_NAME: cloudSqlConnectionName,
+  STORAGE_PROVIDER: storageProvider,
+  SUPABASE_URL: supabaseUrl,
+  SUPABASE_SERVICE_ROLE_KEY: supabaseKey,
+  SUPABASE_STORAGE_BUCKET: supabaseBucket,
+  SUPABASE_STORAGE_AUTO_CREATE_BUCKET: supabaseAutoCreateBucket,
+  GCS_BUCKET: gcsBucket,
+  GCS_KEY_PREFIX: gcsKeyPrefix,
+  GCS_PROJECT_ID: gcsProjectId,
+  GCS_CREDENTIALS_JSON: gcsCredentialsJson,
+  STORAGE_EMULATOR_HOST: storageEmulatorHost,
   BETTER_AUTH_SECRET: authSecret,
   PUBLIC_BASE_URL: publicBaseUrl,
+  PUBLIC_WS_URL: publicWsUrl,
   BETTER_AUTH_URL: betterAuthUrl,
   WEB_ORIGIN: webOrigin,
   CORS_ORIGINS: [...corsOriginSet] as readonly string[],
   TRUST_PROXY: trustProxy,
+  FIREBASE_HOSTING_COOKIE: firebaseHostingCookie,
+  AUTH_COOKIE_NAME: authCookieName,
+  AUTH_COOKIE_SAMESITE: authCookieSameSite,
   SERVE_STATIC: serveStatic,
   STATIC_DIR: staticDir,
   ADMIN_EMAILS: adminEmails as readonly string[],

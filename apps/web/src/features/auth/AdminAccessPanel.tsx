@@ -5,6 +5,7 @@ import {
   type InviteGrantRole,
   type RegistrationMode,
 } from "@merak/shared";
+import { resolveApiUrl } from "../../lib/runtime-config.js";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -933,7 +934,7 @@ export function AdminAccessPanel() {
 
   const handleDownloadSnapshot = (snapshot: BackupSnapshotDto) => {
     const anchor = document.createElement("a");
-    anchor.href = API_ROUTES.adminBackupDownload(snapshot.id);
+    anchor.href = resolveApiUrl(API_ROUTES.adminBackupDownload(snapshot.id));
     anchor.download = `merak-${snapshot.id}.db`;
     document.body.append(anchor);
     anchor.click();
@@ -1164,9 +1165,11 @@ export function AdminAccessPanel() {
                   {backupsQuery.data ? (
                     <>
                       <span {...stylex.props(styles.mobileBackupValue)}>
-                        {backupsQuery.data.enabled
-                          ? `Auto every ${backupsQuery.data.intervalHours}h`
-                          : "Manual only"}
+                        {backupsQuery.data.managedMode
+                          ? `Managed (${backupsQuery.data.dbProvider} · ${backupsQuery.data.storageProvider})`
+                          : backupsQuery.data.enabled
+                            ? `Auto every ${backupsQuery.data.intervalHours}h`
+                            : "Manual only"}
                       </span>
                       <span {...stylex.props(styles.mobileRowSecondary)}>
                         {backupsQuery.data.mediaArchiveFiles} media (
@@ -1176,21 +1179,23 @@ export function AdminAccessPanel() {
                   ) : null}
                 </div>
 
-                <Button
-                  type="button"
-                  data-variant="solid"
-                  data-compact-touch="true"
-                  disabled={createBackupMutation.isPending || backupsQuery.data?.running}
-                  {...stylex.props(styles.mobileCompactAction)}
-                  onClick={() => createBackupMutation.mutate()}
-                >
-                  <DatabaseBackup size={14} aria-hidden="true" />
-                  <span>
-                    {createBackupMutation.isPending || backupsQuery.data?.running
-                      ? "Backing up..."
-                      : "Backup Now"}
-                  </span>
-                </Button>
+                {!backupsQuery.data?.managedMode ? (
+                  <Button
+                    type="button"
+                    data-variant="solid"
+                    data-compact-touch="true"
+                    disabled={createBackupMutation.isPending || backupsQuery.data?.running}
+                    {...stylex.props(styles.mobileCompactAction)}
+                    onClick={() => createBackupMutation.mutate()}
+                  >
+                    <DatabaseBackup size={14} aria-hidden="true" />
+                    <span>
+                      {createBackupMutation.isPending || backupsQuery.data?.running
+                        ? "Backing up..."
+                        : "Backup Now"}
+                    </span>
+                  </Button>
+                ) : null}
               </div>
 
               {backupsQuery.data?.lastError ? (
@@ -1201,6 +1206,11 @@ export function AdminAccessPanel() {
 
               {backupsQuery.isLoading ? (
                 <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
+              ) : backupsQuery.data?.managedMode && backupsQuery.data.snapshots.length === 0 ? (
+                <p {...stylex.props(styles.quietEmpty)}>
+                  Backups are managed by your external {backupsQuery.data.dbProvider} database and{" "}
+                  {backupsQuery.data.storageProvider} storage provider.
+                </p>
               ) : !backupsQuery.data || backupsQuery.data.snapshots.length === 0 ? (
                 <p {...stylex.props(styles.quietEmpty)}>No snapshots yet.</p>
               ) : (
@@ -1776,36 +1786,48 @@ export function AdminAccessPanel() {
               <DatabaseBackup size={17} aria-hidden="true" />
               <h3 {...stylex.props(styles.sectionTitle)}>Backups</h3>
               {backupsQuery.data ? (
-                <Badge tone={backupsQuery.data.enabled ? "success" : "neutral"}>
-                  {backupsQuery.data.enabled
-                    ? `Every ${backupsQuery.data.intervalHours}h`
-                    : "Manual only"}
+                <Badge
+                  tone={
+                    backupsQuery.data.managedMode || backupsQuery.data.enabled
+                      ? "success"
+                      : "neutral"
+                  }
+                >
+                  {backupsQuery.data.managedMode
+                    ? `Managed (${backupsQuery.data.dbProvider} · ${backupsQuery.data.storageProvider})`
+                    : backupsQuery.data.enabled
+                      ? `Every ${backupsQuery.data.intervalHours}h`
+                      : "Manual only"}
                 </Badge>
               ) : null}
             </Inline>
 
-            <Button
-              type="button"
-              data-variant="solid"
-              data-compact-touch="true"
-              disabled={createBackupMutation.isPending || backupsQuery.data?.running}
-              {...stylex.props(styles.primaryAction)}
-              onClick={() => createBackupMutation.mutate()}
-            >
-              <DatabaseBackup size={14} aria-hidden="true" />
-              <span>
-                {createBackupMutation.isPending || backupsQuery.data?.running
-                  ? "Backing up..."
-                  : "Backup Now"}
-              </span>
-            </Button>
+            {!backupsQuery.data?.managedMode ? (
+              <Button
+                type="button"
+                data-variant="solid"
+                data-compact-touch="true"
+                disabled={createBackupMutation.isPending || backupsQuery.data?.running}
+                {...stylex.props(styles.primaryAction)}
+                onClick={() => createBackupMutation.mutate()}
+              >
+                <DatabaseBackup size={14} aria-hidden="true" />
+                <span>
+                  {createBackupMutation.isPending || backupsQuery.data?.running
+                    ? "Backing up..."
+                    : "Backup Now"}
+                </span>
+              </Button>
+            ) : null}
           </div>
 
           {backupsQuery.data ? (
             <div {...stylex.props(styles.backupSummaryRow)}>
               <span>
-                Last backup: {formatShortTimestamp(backupsQuery.data.lastBackupAt)} ·{" "}
-                {backupsQuery.data.mediaArchiveFiles} media files (
+                {backupsQuery.data.managedMode
+                  ? `Database: ${backupsQuery.data.dbProvider} · Storage: ${backupsQuery.data.storageProvider}`
+                  : `Last backup: ${formatShortTimestamp(backupsQuery.data.lastBackupAt)}`}{" "}
+                · {backupsQuery.data.mediaArchiveFiles} media files (
                 {formatBytes(backupsQuery.data.mediaArchiveBytes)})
               </span>
             </div>
@@ -1819,6 +1841,11 @@ export function AdminAccessPanel() {
 
           {backupsQuery.isLoading ? (
             <p {...stylex.props(styles.quietEmpty)}>Loading…</p>
+          ) : backupsQuery.data?.managedMode && backupsQuery.data.snapshots.length === 0 ? (
+            <p {...stylex.props(styles.quietEmpty)}>
+              Backups are managed by your external {backupsQuery.data.dbProvider} database and{" "}
+              {backupsQuery.data.storageProvider} storage provider.
+            </p>
           ) : !backupsQuery.data || backupsQuery.data.snapshots.length === 0 ? (
             <p {...stylex.props(styles.quietEmpty)}>No snapshots yet.</p>
           ) : (

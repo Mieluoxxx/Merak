@@ -14,7 +14,9 @@ import {
   requireSpaceAccess,
   requireWritePermission,
 } from "../auth/middleware.js";
+import { dbDialect, type PgMerakDb } from "../db/client.js";
 import * as schema from "../db/schema.js";
+import type { DbProvider } from "../env.js";
 import { ForbiddenError, NotFoundError } from "./errors.js";
 import type { AuthContext, CommentService, RealtimeBroadcaster } from "./types.js";
 
@@ -25,10 +27,11 @@ type SpaceRow = typeof schema.spaces.$inferSelect;
 export interface CommentServiceDeps {
   db: MerakDb;
   realtime: RealtimeBroadcaster;
+  dialect?: DbProvider;
 }
 
 export function createCommentService(deps: CommentServiceDeps): CommentService {
-  const { db, realtime } = deps;
+  const { db, realtime, dialect = dbDialect } = deps;
 
   async function assertNodeAccess(
     ctx: AuthContext,
@@ -168,9 +171,10 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
       const threadId = `thd_${nanoid(12)}`;
       const messageId = `msg_${nanoid(12)}`;
 
-      db.transaction((tx) => {
-        tx.insert(schema.commentThreads)
-          .values({
+      if (dialect === "postgres") {
+        await (db as unknown as PgMerakDb).transaction(async (pgTx) => {
+          const tx = pgTx as unknown as MerakDb;
+          await tx.insert(schema.commentThreads).values({
             id: threadId,
             nodeId,
             blockIndex: input.blockIndex,
@@ -182,20 +186,47 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
             createdBy: ctx.userId,
             createdAt: now,
             updatedAt: now,
-          })
-          .run();
+          });
 
-        tx.insert(schema.commentMessages)
-          .values({
+          await tx.insert(schema.commentMessages).values({
             id: messageId,
             threadId,
             body: input.body,
             authorId: ctx.userId,
             createdAt: now,
             updatedAt: now,
-          })
-          .run();
-      });
+          });
+        });
+      } else {
+        db.transaction((tx) => {
+          tx.insert(schema.commentThreads)
+            .values({
+              id: threadId,
+              nodeId,
+              blockIndex: input.blockIndex,
+              blockType: input.blockType,
+              quote: input.quote,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdBy: ctx.userId,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .run();
+
+          tx.insert(schema.commentMessages)
+            .values({
+              id: messageId,
+              threadId,
+              body: input.body,
+              authorId: ctx.userId,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .run();
+        });
+      }
 
       publishCommentChanged(ctx, space.id, nodeId);
       return getHydratedThreadOrThrow(nodeId, threadId);
@@ -208,23 +239,42 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
       const now = new Date().toISOString();
       const messageId = `msg_${nanoid(12)}`;
 
-      db.transaction((tx) => {
-        tx.insert(schema.commentMessages)
-          .values({
+      if (dialect === "postgres") {
+        await (db as unknown as PgMerakDb).transaction(async (pgTx) => {
+          const tx = pgTx as unknown as MerakDb;
+          await tx.insert(schema.commentMessages).values({
             id: messageId,
             threadId,
             body: input.body,
             authorId: ctx.userId,
             createdAt: now,
             updatedAt: now,
-          })
-          .run();
+          });
 
-        tx.update(schema.commentThreads)
-          .set({ updatedAt: now })
-          .where(eq(schema.commentThreads.id, threadId))
-          .run();
-      });
+          await tx
+            .update(schema.commentThreads)
+            .set({ updatedAt: now })
+            .where(eq(schema.commentThreads.id, threadId));
+        });
+      } else {
+        db.transaction((tx) => {
+          tx.insert(schema.commentMessages)
+            .values({
+              id: messageId,
+              threadId,
+              body: input.body,
+              authorId: ctx.userId,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .run();
+
+          tx.update(schema.commentThreads)
+            .set({ updatedAt: now })
+            .where(eq(schema.commentThreads.id, threadId))
+            .run();
+        });
+      }
 
       publishCommentChanged(ctx, space.id, nodeId);
       return getHydratedThreadOrThrow(nodeId, threadId);

@@ -1,7 +1,14 @@
 import type Database from "better-sqlite3";
+import type pg from "pg";
 import type { MerakDb } from "../auth/index.js";
-import { db as defaultDb, sqlite as defaultSqlite } from "../db/client.js";
-import { env } from "../env.js";
+import {
+  db as defaultDb,
+  dbDialect,
+  pgPool as defaultPgPool,
+  sqlite as defaultSqlite,
+} from "../db/client.js";
+import { env, type DbProvider } from "../env.js";
+import { createConfiguredMediaStorage, type MediaStorage } from "../media/storage.js";
 import { WsBroadcaster } from "../ws/broadcaster.js";
 import { createAdminService } from "./admin.service.js";
 import { createBackupService } from "./backup.service.js";
@@ -15,8 +22,11 @@ import type { AppServices, RealtimeBroadcaster } from "./types.js";
 
 export interface CreateServicesDeps {
   db?: MerakDb;
-  sqlite?: InstanceType<typeof Database>;
+  sqlite?: InstanceType<typeof Database> | null;
+  pgPool?: pg.Pool | null;
+  dialect?: DbProvider;
   mediaDir?: string;
+  storage?: MediaStorage;
   backupDir?: string;
   backupEnabled?: boolean;
   realtime?: RealtimeBroadcaster;
@@ -28,7 +38,13 @@ export interface CreatedAppServices extends AppServices {
 
 export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
   const dbInstance = deps?.db ?? defaultDb;
-  const sqliteInstance = deps?.sqlite ?? defaultSqlite;
+  const sqliteInstance = deps?.sqlite !== undefined ? deps.sqlite : defaultSqlite;
+  const pgPoolInstance = deps?.pgPool !== undefined ? deps.pgPool : defaultPgPool;
+  const dialect =
+    deps?.dialect ??
+    (deps?.pgPool ? "postgres" : deps?.sqlite ? "sqlite" : dbDialect);
+
+  const storage = deps?.storage ?? createConfiguredMediaStorage(deps?.mediaDir);
   const mediaDir = deps?.mediaDir ?? env.MEDIA_DIR;
 
   const broadcaster = deps?.realtime
@@ -39,17 +55,33 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
 
   const realtime: RealtimeBroadcaster = deps?.realtime ?? broadcaster!;
 
-  const admin = createAdminService({ db: dbInstance, sqlite: sqliteInstance });
+  const admin = createAdminService({
+    db: dbInstance,
+    sqlite: sqliteInstance,
+    pgPool: pgPoolInstance,
+  });
   const backups = createBackupService({
     sqlite: sqliteInstance,
     mediaDir,
     backupDir: deps?.backupDir,
     enabled: deps?.backupEnabled,
   });
-  const search = createSearchService(sqliteInstance);
-  const media = createMediaService({ db: dbInstance, mediaDir, realtime });
+  const search = createSearchService({
+    sqlite: sqliteInstance,
+    pgPool: pgPoolInstance,
+  });
+  const media = createMediaService({
+    db: dbInstance,
+    mediaDir: deps?.mediaDir,
+    storage,
+    realtime,
+  });
   const spaces = createSpaceService({ db: dbInstance, search, realtime });
-  const comments = createCommentService({ db: dbInstance, realtime });
+  const comments = createCommentService({
+    db: dbInstance,
+    realtime,
+    dialect,
+  });
   const nodes = createNodeService({
     db: dbInstance,
     search,

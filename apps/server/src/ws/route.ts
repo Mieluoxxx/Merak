@@ -22,8 +22,10 @@ export function mountWsRoute(
     API_ROUTES.ws,
     async (c, next) => {
       const queryToken = c.req.query("token") ?? null;
+      const wsTicket = c.req.query("ticket") ?? null;
       const ctx = await resolveAuthFromHeaders(c.req.raw.headers, deps, {
         queryToken,
+        wsTicket,
       });
       if (!ctx) {
         return c.json({ error: "Unauthorized" }, 401);

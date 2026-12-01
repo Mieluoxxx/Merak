@@ -1,0 +1,103 @@
+# Firebase App Hosting configuration (single-origin Cloud Run deployment)
+# Full setup guide: docs/deploy-firebase.md
+#
+# Important: Do NOT add `scripts.buildCommand` here in a pnpm workspace monorepo;
+# let Firebase buildpacks invoke the root `package.json` build script or deploy via Docker/Cloud Run.
+
+runConfig:
+  cpu: 1
+  memoryMiB: 1024
+  concurrency: 80
+  minInstances: 0
+  # Note: Merak's WebSocket hub keeps room subscriptions in-process;
+  # set maxInstances: 1 if every connected browser must share live collaboration broadcast.
+  maxInstances: 1
+
+scripts:
+  runCommand: node apps/server/dist/index.js
+
+env:
+  - variable: NODE_ENV
+    value: production
+    availability:
+      - RUNTIME
+
+  - variable: HOST
+    value: 0.0.0.0
+    availability:
+      - RUNTIME
+
+  - variable: TRUST_PROXY
+    value: "true"
+    availability:
+      - RUNTIME
+
+  - variable: SERVE_STATIC
+    value: "true"
+    availability:
+      - RUNTIME
+
+  - variable: DB_PROVIDER
+    value: postgres
+    availability:
+      - RUNTIME
+
+  - variable: DATABASE_SSL
+    value: auto
+    availability:
+      - RUNTIME
+
+  - variable: DATABASE_AUTO_MIGRATE
+    value: "true"
+    availability:
+      - RUNTIME
+
+  - variable: STORAGE_PROVIDER
+    value: gcs
+    availability:
+      - RUNTIME
+
+  # Replace with your Firebase Storage / GCS bucket name (e.g. my-project.firebasestorage.app or my-project.appspot.com)
+  - variable: GCS_BUCKET
+    value: your-firebase-project.firebasestorage.app
+    availability:
+      - RUNTIME
+
+  - variable: GCS_KEY_PREFIX
+    value: media
+    availability:
+      - RUNTIME
+
+  # Set to your App Hosting public URL once provisioned:
+  - variable: PUBLIC_BASE_URL
+    value: https://your-backend--your-project.us-central1.hosted.app
+    availability:
+      - RUNTIME
+
+  - variable: BETTER_AUTH_URL
+    value: https://your-backend--your-project.us-central1.hosted.app
+    availability:
+      - RUNTIME
+
+  - variable: WEB_ORIGIN
+    value: https://your-backend--your-project.us-central1.hosted.app
+    availability:
+      - RUNTIME
+
+  - variable: DEFAULT_REGISTRATION_MODE
+    value: invite_only
+    availability:
+      - RUNTIME
+
+  # Store sensitive values in Cloud Secret Manager via:
+  #   firebase apphosting:secrets:set merak-better-auth-secret
+  #   firebase apphosting:secrets:set merak-database-url
+  - variable: BETTER_AUTH_SECRET
+    secret: merak-better-auth-secret
+    availability:
+      - RUNTIME
+
+  - variable: DATABASE_URL
+    secret: merak-database-url
+    availability:
+      - RUNTIME

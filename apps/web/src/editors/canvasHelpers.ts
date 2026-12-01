@@ -5,6 +5,7 @@ import {
   jsonCanvasDocumentSchema,
 } from "@merak/shared";
 import { MarkerType, type Edge as FlowEdge, type Node as FlowNode } from "@xyflow/react";
+import { resolveApiUrl } from "../lib/runtime-config.js";
 
 export const CANVAS_LOD_ZOOM_THRESHOLD = 0.65;
 
@@ -76,7 +77,7 @@ export function isCanvasImageFileNode(data: CanvasFileFlowData): boolean {
 
 export function resolveCanvasImageUrl(data: CanvasFileFlowData): string | null {
   if (!isCanvasImageFileNode(data)) return null;
-  return data.mediaId ? `/api/media/${data.mediaId}` : data.file;
+  return resolveApiUrl(data.mediaId ? `/api/media/${data.mediaId}` : data.file);
 }
 
 export function computeCanvasImageSize(

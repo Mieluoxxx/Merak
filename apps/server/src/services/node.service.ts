@@ -578,7 +578,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       await db.insert(schema.nodes).values(row);
       await recordRevision(row, ctx, "created");
 
-      search.indexNode({
+      await search.indexNode({
         id: row.id,
         spaceId: row.spaceId,
         orgId: ctx.orgId,
@@ -721,7 +721,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
 
       if (hasContentEdit || input.properties !== undefined || hasPropertiesPatch) {
-        search.indexNode({
+        await search.indexNode({
           id: updated.id,
           spaceId: updated.spaceId,
           orgId: ctx.orgId,
@@ -837,7 +837,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       await recordRevision(updated, ctx, "patch");
 
-      search.indexNode({
+      await search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
         orgId: ctx.orgId,
@@ -954,7 +954,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       await recordRevision(updated, ctx, input.summary ?? `batch edit (${input.edits.length} ops)`);
 
-      search.indexNode({
+      await search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
         orgId: ctx.orgId,
@@ -1133,7 +1133,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         .where(inArray(schema.nodes.id, toDelete));
 
       for (const id of toDelete) {
-        search.removeNode(id);
+        await search.removeNode(id);
         await media.syncRefsForNode(id, "");
       }
 
@@ -1254,7 +1254,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       const allRestored = [restoredRoot, ...descendantsToRestore];
       for (const item of allRestored) {
-        search.indexNode({
+        await search.indexNode({
           id: item.id,
           spaceId: item.spaceId,
           orgId: ctx.orgId,
@@ -1436,7 +1436,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       await recordRevision(updated, ctx, `restored from v${target.version}`);
 
-      search.indexNode({
+      await search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
         orgId: ctx.orgId,

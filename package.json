@@ -1,6 +1,6 @@
 {
   "name": "merak",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.0.0",
@@ -13,7 +13,8 @@
     "backup:restore": "pnpm --filter @merak/server backup:restore",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "db:push": "pnpm --filter @merak/server db:push"
+    "db:push": "pnpm --filter @merak/server db:push",
+    "db:push:pg": "pnpm --filter @merak/server db:push:pg"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

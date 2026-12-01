@@ -1,8 +1,9 @@
 import { API_ROUTES } from "@merak/shared";
 import { organizationClient } from "better-auth/client/plugins";
 import { createAuthClient } from "better-auth/react";
+import { API_BASE_URL } from "./runtime-config";
 
-const baseURL = typeof window !== "undefined" ? window.location.origin : undefined;
+const baseURL = API_BASE_URL || (typeof window !== "undefined" ? window.location.origin : undefined);
 
 export const authClient = createAuthClient({
   baseURL,

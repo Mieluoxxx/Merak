@@ -1,10 +1,11 @@
 import { serve } from "@hono/node-server";
 import { createServerApp } from "./app.js";
-import { ensureDatabaseReady, sqlite } from "./db/client.js";
+import { closeDatabase, ensureDatabaseReady } from "./db/client.js";
 import { env } from "./env.js";
 
-ensureDatabaseReady();
+await ensureDatabaseReady();
 const { app, nodeWs, services } = createServerApp();
+await services.search.ensureReady?.();
 services.backups.startScheduler();
 
 const server = serve(
@@ -15,12 +16,12 @@ const server = serve(
   },
   (info) => {
     console.log(
-      `[merak:server] listening on http://${env.HOST}:${info.port} (${env.NODE_ENV})`,
+      `[merak:server] listening on http://${env.HOST}:${info.port} (${env.NODE_ENV}, db=${env.DB_PROVIDER}, storage=${env.STORAGE_PROVIDER})`,
     );
     if (env.SERVE_STATIC && env.STATIC_DIR) {
       console.log(`[merak:server] serving static web UI from ${env.STATIC_DIR}`);
     }
-    if (env.BACKUP_ENABLED) {
+    if (env.BACKUP_ENABLED && env.DB_PROVIDER === "sqlite") {
       console.log(
         `[merak:backup] automatic backups enabled (every ${env.BACKUP_INTERVAL_HOURS}h, keep ${env.BACKUP_RETENTION_COUNT}) -> ${env.BACKUP_DIR}`,
       );
@@ -52,14 +53,14 @@ function gracefulShutdown(signal: string): void {
   forceExitTimer.unref();
 
   server.close(() => {
-    try {
-      sqlite.pragma("wal_checkpoint(TRUNCATE)");
-      sqlite.close();
-    } catch (err) {
-      console.error("[merak:server] error closing sqlite:", err);
-    }
-    clearTimeout(forceExitTimer);
-    process.exit(0);
+    void closeDatabase()
+      .catch((err) => {
+        console.error("[merak:server] error closing database:", err);
+      })
+      .finally(() => {
+        clearTimeout(forceExitTimer);
+        process.exit(0);
+      });
   });
   closable.closeIdleConnections?.();
   // Terminate lingering WebSocket / keep-alive connections promptly after drain grace window.

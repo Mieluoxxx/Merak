@@ -18,6 +18,13 @@ function printUsage(): void {
 }
 
 async function main(): Promise<void> {
+  if (env.DB_PROVIDER !== "sqlite") {
+    console.error(
+      `[merak:backup] Built-in SQLite snapshot CLI is only available when DB_PROVIDER=sqlite (current: ${env.DB_PROVIDER}). Use Supabase / Cloud SQL backups or pg_dump instead.`,
+    );
+    process.exit(1);
+  }
+
   const [command = "create", targetId] = process.argv.slice(2);
   const snapshotsDir = path.join(env.BACKUP_DIR, "snapshots");
 

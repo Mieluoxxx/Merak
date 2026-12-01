@@ -8,7 +8,7 @@ fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
 export default defineConfig({
   dialect: "sqlite",
-  schema: "./src/db/schema.ts",
+  schema: "./src/db/schema.sqlite.ts",
   out: "./drizzle",
   dbCredentials: {
     url: dbPath,

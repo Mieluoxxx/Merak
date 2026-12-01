@@ -3,10 +3,15 @@ dist/
 .env
 .env.*
 !.env.example
+!.env.supabase.example
+!.env.firebase.example
 data/
 *.db
 *.db-wal
 *.db-shm
 .DS_Store
+.firebase/
+supabase/.branches/
+supabase/.temp/
 apps/server/drizzle/meta/
 *.tsbuildinfo

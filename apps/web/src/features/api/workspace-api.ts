@@ -29,6 +29,7 @@ import {
   type UpdateCommentThreadInput,
   type UpdateNodeInput,
   type UpdateSpaceInput,
+  type WsTicketResponseDto,
 } from "@merak/shared";
 import { apiFetch } from "../../lib/api.js";
 
@@ -379,5 +380,11 @@ export async function createAdminBackup(): Promise<BackupSnapshotDto> {
 export async function deleteAdminBackup(snapshotId: string): Promise<void> {
   await apiFetch<unknown>(API_ROUTES.adminBackupById(snapshotId), {
     method: "DELETE",
+  });
+}
+
+export async function createWsTicket(): Promise<WsTicketResponseDto> {
+  return apiFetch<WsTicketResponseDto>(API_ROUTES.wsTicket, {
+    method: "POST",
   });
 }
