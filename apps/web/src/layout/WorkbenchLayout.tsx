@@ -11,7 +11,7 @@ import {
 import { colors, font, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Menu, Search, Sparkles, SunMoon, Wifi, WifiOff, X } from "lucide-react";
+import { Menu, Search, SunMoon, Wifi, WifiOff, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -21,6 +21,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { BrandLogo } from "../components/BrandLogo.js";
 import {
   useMerakAgentBridge,
   type WorkbenchView,
@@ -661,7 +662,10 @@ export function WorkbenchLayout({
             <div ref={sheetRef} className="merak-nav-drawer-sheet">
               {isMobileDrawer ? (
                 <div className="merak-nav-drawer-bar">
-                  <span className="merak-nav-drawer-brand">Merak</span>
+                  <span className="merak-nav-drawer-brand">
+                    <BrandLogo size="xs" decorative />
+                    <span>Merak</span>
+                  </span>
                   <button
                     ref={closeBtnRef}
                     type="button"
@@ -716,7 +720,7 @@ export function WorkbenchLayout({
                 <Menu size={18} aria-hidden="true" />
               </button>
               <span {...stylex.props(styles.headerIcon)} aria-hidden="true">
-                <Sparkles size={15} />
+                <BrandLogo size="sm" decorative />
               </span>
               <h2 {...stylex.props(styles.headerTitle)}>{resolvedHeaderTitle}</h2>
             </div>
