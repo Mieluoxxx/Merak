@@ -167,14 +167,16 @@ function createSqliteSearchService(
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'")
     .get() as { sql?: string } | undefined;
 
-  const needsRebuild = !existingFts?.sql || !existingFts.sql.toLowerCase().includes("trigram");
+  const needsRebuild =
+    !existingFts?.sql ||
+    !existingFts.sql.toLowerCase().includes("trigram") ||
+    existingFts.sql.toLowerCase().includes("org_id");
   if (needsRebuild) {
     sqlite.exec(`
       DROP TABLE IF EXISTS nodes_fts;
       CREATE VIRTUAL TABLE nodes_fts USING fts5(
         node_id UNINDEXED,
         space_id UNINDEXED,
-        org_id UNINDEXED,
         type UNINDEXED,
         title,
         body,
@@ -189,15 +191,13 @@ function createSqliteSearchService(
     if (hasNodesTable) {
       const existingNodes = sqlite
         .prepare(
-          `SELECT n.id, n.space_id AS spaceId, s.org_id AS orgId, n.type, n.title, n.content, n.properties_json AS propertiesJson
+          `SELECT n.id, n.space_id AS spaceId, n.type, n.title, n.content, n.properties_json AS propertiesJson
            FROM nodes n
-           INNER JOIN spaces s ON n.space_id = s.id
            WHERE n.deleted_at IS NULL`,
         )
         .all() as Array<{
         id: string;
         spaceId: string;
-        orgId: string;
         type: string;
         title: string;
         content: string;
@@ -205,7 +205,7 @@ function createSqliteSearchService(
       }>;
 
       const backfillStmt = sqlite.prepare(
-        "INSERT INTO nodes_fts (node_id, space_id, org_id, type, title, body) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO nodes_fts (node_id, space_id, type, title, body) VALUES (?, ?, ?, ?, ?)",
       );
       const backfillTx = sqlite.transaction(() => {
         for (const n of existingNodes) {
@@ -213,7 +213,6 @@ function createSqliteSearchService(
           backfillStmt.run(
             n.id,
             n.spaceId,
-            n.orgId,
             n.type,
             n.title,
             buildIndexedBody(n.type, n.content, props),
@@ -226,7 +225,7 @@ function createSqliteSearchService(
 
   const deleteStmt = sqlite.prepare("DELETE FROM nodes_fts WHERE node_id = ?");
   const insertStmt = sqlite.prepare(
-    "INSERT INTO nodes_fts (node_id, space_id, org_id, type, title, body) VALUES (?, ?, ?, ?, ?, ?)",
+    "INSERT INTO nodes_fts (node_id, space_id, type, title, body) VALUES (?, ?, ?, ?, ?)",
   );
 
   function buildNodePaths(spaceIds: string[]): Map<string, string> {
@@ -247,7 +246,6 @@ function createSqliteSearchService(
       insertStmt.run(
         node.id,
         node.spaceId,
-        node.orgId,
         node.type,
         node.title,
         body,
@@ -274,10 +272,9 @@ function createSqliteSearchService(
 
       const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 20), 1), 100);
       const baseConditions: string[] = [
-        "f.org_id = ?",
-        "f.space_id IN (SELECT id FROM spaces WHERE org_id = ? AND (visibility = 'shared' OR owner_user_id = ?))",
+        "f.space_id IN (SELECT space_id FROM space_members WHERE user_id = ?)",
       ];
-      const baseParams: Array<string | number> = [ctx.orgId, ctx.orgId, ctx.userId];
+      const baseParams: Array<string | number> = [ctx.userId];
 
       if (opts?.spaceId) {
         baseConditions.push("f.space_id = ?");
@@ -314,8 +311,8 @@ function createSqliteSearchService(
               f.space_id AS spaceId,
               f.type,
               f.title,
-              snippet(nodes_fts, 5, '<mark>', '</mark>', '...', 24) AS snippet,
-              bm25(nodes_fts, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0) AS rank,
+              snippet(nodes_fts, 4, '<mark>', '</mark>', '...', 24) AS snippet,
+              bm25(nodes_fts, 0.0, 0.0, 0.0, 2.0, 1.0) AS rank,
               n.version AS version,
               n.updated_at AS updatedAt
             FROM nodes_fts f
@@ -399,15 +396,13 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
     const activeNodes = await pool.query<{
       id: string;
       spaceId: string;
-      orgId: string;
       type: string;
       title: string;
       content: string;
       propertiesJson: string | null;
     }>(
-      `SELECT n.id, n.space_id AS "spaceId", s.org_id AS "orgId", n.type, n.title, n.content, n.properties_json AS "propertiesJson"
+      `SELECT n.id, n.space_id AS "spaceId", n.type, n.title, n.content, n.properties_json AS "propertiesJson"
        FROM nodes n
-       INNER JOIN spaces s ON n.space_id = s.id
        WHERE n.deleted_at IS NULL`,
     );
 
@@ -417,15 +412,14 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
       const props = parsePropertiesJson(n.propertiesJson);
       const body = buildIndexedBody(n.type, n.content, props);
       await pool.query(
-        `INSERT INTO nodes_search (node_id, space_id, org_id, type, title, body)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO nodes_search (node_id, space_id, type, title, body)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (node_id) DO UPDATE SET
            space_id = EXCLUDED.space_id,
-           org_id = EXCLUDED.org_id,
            type = EXCLUDED.type,
            title = EXCLUDED.title,
            body = EXCLUDED.body`,
-        [n.id, n.spaceId, n.orgId, n.type, n.title, body],
+        [n.id, n.spaceId, n.type, n.title, body],
       );
     }
   }
@@ -447,15 +441,14 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
     async indexNode(node): Promise<void> {
       const body = buildIndexedBody(node.type, node.content, node.properties);
       await pool.query(
-        `INSERT INTO nodes_search (node_id, space_id, org_id, type, title, body)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO nodes_search (node_id, space_id, type, title, body)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (node_id) DO UPDATE SET
            space_id = EXCLUDED.space_id,
-           org_id = EXCLUDED.org_id,
            type = EXCLUDED.type,
            title = EXCLUDED.title,
            body = EXCLUDED.body`,
-        [node.id, node.spaceId, node.orgId, node.type, node.title, body],
+        [node.id, node.spaceId, node.type, node.title, body],
       );
     },
 
@@ -486,11 +479,9 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
         return `$${params.length}`;
       };
 
-      const orgParam = addParam(ctx.orgId);
       const userParam = addParam(ctx.userId);
       const conditions: string[] = [
-        `f.org_id = ${orgParam}`,
-        `f.space_id IN (SELECT id FROM spaces WHERE org_id = ${orgParam} AND (visibility = 'shared' OR owner_user_id = ${userParam}))`,
+        `f.space_id IN (SELECT space_id FROM space_members WHERE user_id = ${userParam})`,
       ];
 
       if (opts?.spaceId) {

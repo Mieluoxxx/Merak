@@ -22,13 +22,13 @@ export function computeSha256(data: Buffer): string {
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
-export function buildStorageKey(orgId: string, sha256: string): string {
-  const safeOrgId = orgId.replace(/[^A-Za-z0-9_-]/g, "_");
+export function buildStorageKey(scopeKey: string, sha256: string): string {
+  const safeScope = scopeKey.replace(/[^A-Za-z0-9_-]/g, "_");
   const safeHash = sha256.replace(/[^a-f0-9]/gi, "");
-  if (!safeOrgId || !safeHash) {
+  if (!safeScope || !safeHash) {
     throw new Error("Invalid media storage key components");
   }
-  return `${safeOrgId}/${safeHash}`;
+  return `${safeScope}/${safeHash}`;
 }
 
 export function normalizeStorageKey(storageKey: string): string {

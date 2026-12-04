@@ -23,11 +23,13 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { MerakDb } from "../auth/index.js";
 import {
+  assertSpaceRole,
   canAccessSpace,
-  canViewSpace,
+  hasMinSpaceRole,
   requireSpaceAccess,
   requireWritePermission,
 } from "../auth/middleware.js";
+import type { SpaceMemberRole } from "@merak/shared";
 import * as schema from "../db/schema.js";
 import {
   BadRequestError,
@@ -331,51 +333,55 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     );
   }
 
-  async function assertSpaceInOrg(
+  async function assertSpaceAccess(
     ctx: AuthContext,
     spaceId: string,
+    minRole: SpaceMemberRole,
   ): Promise<SpaceRow> {
-    const rows = await db
-      .select()
-      .from(schema.spaces)
-      .where(
-        and(eq(schema.spaces.id, spaceId), eq(schema.spaces.orgId, ctx.orgId)),
-      )
-      .limit(1);
-
-    const space = rows[0];
-    if (!space || !canViewSpace(ctx, space)) {
-      throw new NotFoundError("Project not found");
-    }
-    requireSpaceAccess(ctx, space.id);
+    const { space } = await assertSpaceRole(db, ctx, spaceId, minRole);
     return space;
   }
 
-  async function findNodeInOrg(
+  async function findAccessibleNode(
     ctx: AuthContext,
     nodeId: string,
-    opts?: { includeDeleted?: boolean },
-  ): Promise<{ node: NodeRow; space: SpaceRow } | null> {
+    opts?: { includeDeleted?: boolean; minRole?: SpaceMemberRole },
+  ): Promise<{ node: NodeRow; space: SpaceRow; role: SpaceMemberRole } | null> {
     const rows = await db
       .select({
         node: schema.nodes,
         space: schema.spaces,
+        role: schema.spaceMembers.role,
       })
       .from(schema.nodes)
       .innerJoin(schema.spaces, eq(schema.nodes.spaceId, schema.spaces.id))
-      .where(
-        and(eq(schema.nodes.id, nodeId), eq(schema.spaces.orgId, ctx.orgId)),
+      .innerJoin(
+        schema.spaceMembers,
+        and(
+          eq(schema.spaceMembers.spaceId, schema.spaces.id),
+          eq(schema.spaceMembers.userId, ctx.userId),
+        ),
       )
+      .where(eq(schema.nodes.id, nodeId))
       .limit(1);
 
     const record = rows[0];
-    if (!record || !canViewSpace(ctx, record.space)) return null;
+    if (!record) return null;
     if (!opts?.includeDeleted && record.node.deletedAt !== null) {
       return null;
     }
 
     requireSpaceAccess(ctx, record.space.id);
-    return record;
+    const role = record.role as SpaceMemberRole;
+    const minRole = opts?.minRole ?? "viewer";
+    if (!hasMinSpaceRole(role, minRole)) {
+      throw new ForbiddenError("You do not have edit permission in this project");
+    }
+    if (minRole !== "viewer") {
+      requireWritePermission(ctx);
+    }
+
+    return { node: record.node, space: record.space, role };
   }
 
   async function hasActiveChildren(nodeId: string): Promise<boolean> {
@@ -438,7 +444,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       ctx: AuthContext,
       spaceId: string,
     ): Promise<NodeTreeItemDto[]> {
-      await assertSpaceInOrg(ctx, spaceId);
+      await assertSpaceAccess(ctx, spaceId, "viewer");
 
       const rows = await db
         .select()
@@ -488,7 +494,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       ctx: AuthContext,
       nodeId: string,
     ): Promise<NodeDetailDto | null> {
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "viewer" });
       if (!record) return null;
       const [childrenExist, userNames] = await Promise.all([
         hasActiveChildren(nodeId),
@@ -501,8 +507,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       ctx: AuthContext,
       input: CreateNodeInput,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const space = await assertSpaceInOrg(ctx, input.spaceId);
+      const space = await assertSpaceAccess(ctx, input.spaceId, "editor");
 
       const parentId = input.parentId ?? null;
       if (parentId !== null) {
@@ -581,7 +586,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       await search.indexNode({
         id: row.id,
         spaceId: row.spaceId,
-        orgId: ctx.orgId,
         type: row.type,
         title: row.title,
         content: row.content,
@@ -592,7 +596,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.created",
-        orgId: ctx.orgId,
         spaceId: row.spaceId,
         nodeId: row.id,
         parentId: row.parentId,
@@ -610,8 +613,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       input: UpdateNodeInput,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -724,7 +726,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         await search.indexNode({
           id: updated.id,
           spaceId: updated.spaceId,
-          orgId: ctx.orgId,
           type: updated.type,
           title: updated.title,
           content: updated.content,
@@ -741,7 +742,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.updated",
-        orgId: ctx.orgId,
         spaceId: updated.spaceId,
         nodeId: updated.id,
         version: updated.version,
@@ -762,8 +762,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       input: PatchDocInput,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -840,7 +839,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       await search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
-        orgId: ctx.orgId,
         type: updated.type,
         title: updated.title,
         content: updated.content,
@@ -854,7 +852,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.updated",
-        orgId: ctx.orgId,
         spaceId: updated.spaceId,
         nodeId: updated.id,
         version: updated.version,
@@ -875,8 +872,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       input: ApplyTextEditsInput,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -957,7 +953,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       await search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
-        orgId: ctx.orgId,
         type: updated.type,
         title: updated.title,
         content: updated.content,
@@ -971,7 +966,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.updated",
-        orgId: ctx.orgId,
         spaceId: updated.spaceId,
         nodeId: updated.id,
         version: updated.version,
@@ -992,8 +986,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       input: MoveNodeInput,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -1065,7 +1058,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "tree.changed",
-        orgId: ctx.orgId,
         spaceId: updated.spaceId,
         actorId: ctx.userId,
         actorType: ctx.actorType,
@@ -1078,8 +1070,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     },
 
     async softDeleteNode(ctx: AuthContext, nodeId: string): Promise<void> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -1139,7 +1130,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.deleted",
-        orgId: ctx.orgId,
         spaceId: node.spaceId,
         nodeId,
         actorId: ctx.userId,
@@ -1152,8 +1142,10 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       ctx: AuthContext,
       nodeId: string,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId, { includeDeleted: true });
+      const record = await findAccessibleNode(ctx, nodeId, {
+        includeDeleted: true,
+        minRole: "editor",
+      });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -1257,7 +1249,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         await search.indexNode({
           id: item.id,
           spaceId: item.spaceId,
-          orgId: ctx.orgId,
           type: item.type,
           title: item.title,
           content: item.content,
@@ -1268,7 +1259,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.created",
-        orgId: ctx.orgId,
         spaceId: restoredRoot.spaceId,
         nodeId: restoredRoot.id,
         parentId: restoredRoot.parentId,
@@ -1289,30 +1279,30 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       spaceId?: string,
     ): Promise<NodeDetailDto[]> {
       if (spaceId) {
-        await assertSpaceInOrg(ctx, spaceId);
+        await assertSpaceAccess(ctx, spaceId, "viewer");
       }
 
       const rows = await db
-        .select({ node: schema.nodes, space: schema.spaces })
+        .select({ node: schema.nodes })
         .from(schema.nodes)
-        .innerJoin(schema.spaces, eq(schema.nodes.spaceId, schema.spaces.id))
+        .innerJoin(
+          schema.spaceMembers,
+          and(
+            eq(schema.spaceMembers.spaceId, schema.nodes.spaceId),
+            eq(schema.spaceMembers.userId, ctx.userId),
+          ),
+        )
         .where(
           spaceId
             ? and(
-                eq(schema.spaces.orgId, ctx.orgId),
                 eq(schema.nodes.spaceId, spaceId),
                 isNotNull(schema.nodes.deletedAt),
               )
-            : and(
-                eq(schema.spaces.orgId, ctx.orgId),
-                isNotNull(schema.nodes.deletedAt),
-              ),
+            : isNotNull(schema.nodes.deletedAt),
         )
         .orderBy(desc(schema.nodes.deletedAt));
 
-      const visible = rows.filter(
-        (r) => canAccessSpace(ctx, r.node.spaceId) && canViewSpace(ctx, r.space),
-      );
+      const visible = rows.filter((r) => canAccessSpace(ctx, r.node.spaceId));
       const userNames = await resolveUserNames(
         visible.flatMap((r) => [r.node.createdBy, r.node.updatedBy]),
       );
@@ -1324,7 +1314,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       limit = 20,
     ): Promise<NodeRevisionDto[]> {
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "viewer" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -1346,7 +1336,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       revisionIdOrVersion: string | number,
     ): Promise<NodeRevisionDetailDto | null> {
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "viewer" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -1391,8 +1381,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       revisionIdOrVersion: string | number,
     ): Promise<NodeDetailDto> {
-      requireWritePermission(ctx);
-      const record = await findNodeInOrg(ctx, nodeId);
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
@@ -1439,7 +1428,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       await search.indexNode({
         id: updated.id,
         spaceId: updated.spaceId,
-        orgId: ctx.orgId,
         type: updated.type,
         title: updated.title,
         content: updated.content,
@@ -1453,7 +1441,6 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       realtime.publish({
         type: "node.updated",
-        orgId: ctx.orgId,
         spaceId: updated.spaceId,
         nodeId: updated.id,
         version: updated.version,

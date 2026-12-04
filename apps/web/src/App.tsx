@@ -18,7 +18,7 @@ import {
 import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Blocks, FileText, Folder, Lock, Network, PenTool } from "lucide-react";
+import { Blocks, Eye, FileText, Folder, Lock, Network, PenTool, Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -43,11 +43,13 @@ import {
   createNode,
   fetchNode,
   fetchSpaces,
+  redeemInviteCode,
   updateNode,
   uploadMediaFile,
   workspaceQueryKeys,
 } from "./features/api/workspace-api.js";
 import { AuthScreen } from "./features/auth/index.js";
+import { SpaceShareDialog } from "./features/spaces/SpaceShareDialog.js";
 import { WorkbenchLayout } from "./layout/WorkbenchLayout.js";
 import { useSession } from "./lib/auth-client.js";
 
@@ -195,9 +197,11 @@ export function App() {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [editorHeaderSlot, setEditorHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [headerShareOpen, setHeaderShareOpen] = useState(false);
 
   const contentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const redeemedInviteRef = useRef<string | null>(null);
   const stagedPatchRef = useRef<Map<string, NodePatchPayload>>(new Map());
   const activeNodeRef = useRef<NodeDetailDto | null>(null);
   const draftRef = useRef(draft);
@@ -218,6 +222,46 @@ export function App() {
     }
     return spaces[0]?.id ?? null;
   }, [activeSpaceId, spaces]);
+
+  const activeSpace = useMemo(
+    () => (effectiveSpaceId ? spaces.find((s) => s.id === effectiveSpaceId) ?? null : null),
+    [effectiveSpaceId, spaces],
+  );
+
+  // If a signed-in user opens a project invite link (?invite=MRK-XXXX-XXXX), redeem it directly.
+  useEffect(() => {
+    if (!isAuthenticated || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("invite")?.trim();
+    if (!code || redeemedInviteRef.current === code) return;
+    redeemedInviteRef.current = code;
+
+    const clearUrlInvite = () => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("invite")) {
+        url.searchParams.delete("invite");
+        window.history.replaceState({}, "", url.toString());
+      }
+    };
+
+    void redeemInviteCode(code)
+      .then(async (result) => {
+        clearUrlInvite();
+        await queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() });
+        setActiveView("workspace");
+        setActiveSpaceId(result.spaceId);
+        setSelectedNodeId(null);
+        toast.success(
+          result.alreadyMember
+            ? `Opened "${result.spaceName}"`
+            : `Joined "${result.spaceName}" as ${result.role}`,
+        );
+      })
+      .catch((err) => {
+        clearUrlInvite();
+        toast.error(err instanceof Error ? err.message : "Failed to redeem invite link");
+      });
+  }, [isAuthenticated, queryClient]);
 
   const nodeQuery = useQuery({
     queryKey: workspaceQueryKeys.node(selectedNodeId ?? "__none__"),
@@ -669,11 +713,16 @@ export function App() {
     void session.refetch();
   }, [queryClient, session]);
 
-  const handleOrganizationChanged = useCallback(() => {
-    setSelectedNodeId(null);
-    setActiveSpaceId(null);
-    void queryClient.invalidateQueries();
-  }, [queryClient]);
+  const handleSpaceLeft = useCallback(
+    (leftSpaceId: string) => {
+      if (activeSpaceId === leftSpaceId || activeNode?.spaceId === leftSpaceId) {
+        setSelectedNodeId(null);
+        setActiveSpaceId(null);
+      }
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() });
+    },
+    [activeNode?.spaceId, activeSpaceId, queryClient],
+  );
 
   const selectNodeAndFlush = useCallback(
     (nodeId: string, spaceId?: string) => {
@@ -702,13 +751,18 @@ export function App() {
     );
   }
 
+  const activeNodeSpace = activeNode
+    ? spaces.find((s) => s.id === activeNode.spaceId) ?? activeSpace
+    : activeSpace;
+  const isViewerRole = activeNodeSpace?.myRole === "viewer";
   const isNodeLocked = Boolean(activeNode?.isLocked);
+  const isReadOnly = isNodeLocked || isViewerRole;
 
   const headerTitle =
     activeView === "workspace" && activeNode ? (
       <Input
         aria-label="Document title"
-        readOnly={isNodeLocked}
+        readOnly={isReadOnly}
         value={effectiveDraftTitle}
         onValueChange={handleTitleChange}
         onBlur={() => void handleTitleCommit()}
@@ -718,37 +772,63 @@ export function App() {
     ) : undefined;
 
   const headerActions =
-    activeView === "workspace" && activeNode ? (
+    activeView === "workspace" ? (
       <>
-        {isNodeLocked ? (
+        {activeNode && isViewerRole ? (
+          <Badge tone="neutral">
+            <Eye size={11} aria-hidden="true" />
+            <span>View only</span>
+          </Badge>
+        ) : activeNode && isNodeLocked ? (
           <Badge tone="neutral">
             <Lock size={11} aria-hidden="true" />
             <span>Locked</span>
           </Badge>
         ) : null}
-        {saveStatus === "error" ? (
-          <span data-merak-autosave="error" {...stylex.props(styles.saveStatusError)}>
-            Save failed
-          </span>
-        ) : saveStatus === "saving" || isDirty ? (
-          <span data-merak-autosave="saving" {...stylex.props(styles.saveStatusText)}>
-            Saving…
-          </span>
-        ) : saveStatus === "saved" ? (
-          <span data-merak-autosave="saved" {...stylex.props(styles.saveStatusText)}>
-            Saved
-          </span>
+        {activeNode && !isViewerRole ? (
+          saveStatus === "error" ? (
+            <span data-merak-autosave="error" {...stylex.props(styles.saveStatusError)}>
+              Save failed
+            </span>
+          ) : saveStatus === "saving" || isDirty ? (
+            <span data-merak-autosave="saving" {...stylex.props(styles.saveStatusText)}>
+              Saving…
+            </span>
+          ) : saveStatus === "saved" ? (
+            <span data-merak-autosave="saved" {...stylex.props(styles.saveStatusText)}>
+              Saved
+            </span>
+          ) : null
         ) : null}
-        <div
-          ref={setEditorHeaderSlot}
-          style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
-        />
-        <NodeMenuPopover
-          node={activeNode}
-          draftContent={effectiveDraftContent}
-          onUpdateMeta={handleUpdateMeta}
-          onOpenHistory={() => setHistoryOpen(true)}
-        />
+        {activeNode ? (
+          <div
+            ref={setEditorHeaderSlot}
+            style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+          />
+        ) : null}
+        {activeNodeSpace ? (
+          <Button
+            type="button"
+            data-variant="ghost"
+            aria-label={`Share ${activeNodeSpace.name}`}
+            onClick={() => setHeaderShareOpen(true)}
+          >
+            <Users size={14} />
+            <span>
+              {activeNodeSpace.visibility === "shared" && activeNodeSpace.memberCount > 1
+                ? `Share (${activeNodeSpace.memberCount})`
+                : "Share"}
+            </span>
+          </Button>
+        ) : null}
+        {activeNode ? (
+          <NodeMenuPopover
+            node={activeNode}
+            draftContent={effectiveDraftContent}
+            onUpdateMeta={handleUpdateMeta}
+            onOpenHistory={() => setHistoryOpen(true)}
+          />
+        ) : null}
       </>
     ) : undefined;
 
@@ -784,7 +864,7 @@ export function App() {
           setSelectedNodeId(null);
         }
       }}
-      onOrganizationChanged={handleOrganizationChanged}
+      onSpaceLeft={handleSpaceLeft}
       onSignedOut={handleSignedOut}
     >
       {selectedNodeId && nodeQuery.isLoading ? (
@@ -798,7 +878,7 @@ export function App() {
               title: effectiveDraftTitle,
               content: effectiveDraftContent,
             }}
-            readOnly={isNodeLocked}
+            readOnly={isReadOnly}
             theme={resolvedTheme}
             onChange={handleContentChange}
             onSave={handleImmediateSave}
@@ -824,7 +904,7 @@ export function App() {
               : "Use the + button in Knowledge Base or Projects on the left sidebar to create a space."
           }
           action={
-            effectiveSpaceId ? (
+            effectiveSpaceId && activeSpace?.myRole !== "viewer" ? (
               <Inline gap="sm" wrap justify="center" xstyle={styles.emptyActions}>
                 <Button
                   disabled={quickCreateMutation.isPending}
@@ -916,6 +996,15 @@ export function App() {
           onRestored={handleRevisionRestored}
         />
       ) : null}
+      <SpaceShareDialog
+        space={activeNodeSpace}
+        open={headerShareOpen && Boolean(activeNodeSpace)}
+        onOpenChange={setHeaderShareOpen}
+        onLeftSpace={(leftId) => {
+          setHeaderShareOpen(false);
+          handleSpaceLeft(leftId);
+        }}
+      />
     </>
   );
 }

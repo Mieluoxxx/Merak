@@ -371,6 +371,12 @@ export function invalidateQueriesForWsEvent(
     case "space.changed":
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() });
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.tree(event.spaceId) });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceQueryKeys.spaceMembers(event.spaceId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceQueryKeys.spaceInvites(event.spaceId),
+      });
       break;
     case "media.created":
     case "media.deleted":

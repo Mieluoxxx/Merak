@@ -118,7 +118,11 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'nodes_fts'")
     .get() as { sql?: string } | undefined;
 
-  if (existingFts?.sql && !existingFts.sql.toLowerCase().includes("trigram")) {
+  if (
+    existingFts?.sql &&
+    (!existingFts.sql.toLowerCase().includes("trigram") ||
+      existingFts.sql.toLowerCase().includes("org_id"))
+  ) {
     conn.exec("DROP TABLE IF EXISTS nodes_fts;");
   }
 
@@ -142,8 +146,7 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       updated_at INTEGER NOT NULL,
       ip_address TEXT,
       user_agent TEXT,
-      user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-      active_organization_id TEXT
+      user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS account (
@@ -171,42 +174,10 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       updated_at INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS organization (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      slug TEXT NOT NULL UNIQUE,
-      logo TEXT,
-      created_at INTEGER NOT NULL,
-      metadata TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS member (
-      id TEXT PRIMARY KEY,
-      organization_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
-      user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-      role TEXT NOT NULL DEFAULT 'member',
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS member_org_user_idx
-      ON member(organization_id, user_id);
-
-    CREATE TABLE IF NOT EXISTS invitation (
-      id TEXT PRIMARY KEY,
-      organization_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
-      email TEXT NOT NULL,
-      role TEXT,
-      status TEXT NOT NULL DEFAULT 'pending',
-      expires_at INTEGER NOT NULL,
-      created_at INTEGER NOT NULL,
-      inviter_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE
-    );
-
     CREATE TABLE IF NOT EXISTS spaces (
       id TEXT PRIMARY KEY,
-      org_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
       visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('shared', 'private')),
-      owner_user_id TEXT REFERENCES user(id) ON DELETE CASCADE,
+      owner_user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
       slug TEXT NOT NULL,
       name TEXT NOT NULL,
       icon TEXT,
@@ -216,10 +187,21 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS spaces_org_slug_idx
-      ON spaces(org_id, slug);
-    CREATE INDEX IF NOT EXISTS spaces_org_visibility_idx
-      ON spaces(org_id, visibility, sort_order);
+    CREATE UNIQUE INDEX IF NOT EXISTS spaces_owner_slug_idx
+      ON spaces(owner_user_id, slug);
+    CREATE INDEX IF NOT EXISTS spaces_visibility_sort_idx
+      ON spaces(visibility, sort_order);
+
+    CREATE TABLE IF NOT EXISTS space_members (
+      space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+      role TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'editor', 'viewer')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (space_id, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS space_members_user_idx
+      ON space_members(user_id);
 
     CREATE TABLE IF NOT EXISTS nodes (
       id TEXT PRIMARY KEY,
@@ -250,7 +232,6 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
 
     CREATE TABLE IF NOT EXISTS media (
       id TEXT PRIMARY KEY,
-      org_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
       space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
       sha256 TEXT NOT NULL,
       filename TEXT NOT NULL,
@@ -263,8 +244,10 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
-    CREATE INDEX IF NOT EXISTS media_org_sha_idx
-      ON media(org_id, sha256);
+    CREATE INDEX IF NOT EXISTS media_space_sha_idx
+      ON media(space_id, sha256);
+    CREATE INDEX IF NOT EXISTS media_creator_sha_idx
+      ON media(created_by, sha256);
 
     CREATE TABLE IF NOT EXISTS media_refs (
       media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
@@ -274,7 +257,6 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
 
     CREATE TABLE IF NOT EXISTS mcp_tokens (
       id TEXT PRIMARY KEY,
-      org_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
       user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
       prefix TEXT NOT NULL,
@@ -285,10 +267,12 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE INDEX IF NOT EXISTS mcp_tokens_user_idx
+      ON mcp_tokens(user_id);
+
     CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
       node_id UNINDEXED,
       space_id UNINDEXED,
-      org_id UNINDEXED,
       type UNINDEXED,
       title,
       body,
@@ -363,8 +347,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       id TEXT PRIMARY KEY,
       code TEXT NOT NULL UNIQUE,
       note TEXT,
-      grant_org_id TEXT REFERENCES organization(id) ON DELETE SET NULL,
-      grant_role TEXT NOT NULL DEFAULT 'member' CHECK (grant_role IN ('member', 'admin')),
+      grant_space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+      grant_role TEXT NOT NULL DEFAULT 'editor' CHECK (grant_role IN ('editor', 'viewer')),
       max_uses INTEGER NOT NULL DEFAULT 1,
       used_count INTEGER NOT NULL DEFAULT 0,
       expires_at TEXT,
@@ -374,6 +358,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
 
     CREATE INDEX IF NOT EXISTS invite_codes_created_idx
       ON invite_codes(created_at);
+    CREATE INDEX IF NOT EXISTS invite_codes_space_idx
+      ON invite_codes(grant_space_id);
   `);
 
   conn
@@ -559,8 +545,7 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           updated_at TIMESTAMPTZ NOT NULL,
           ip_address TEXT,
           user_agent TEXT,
-          user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
-          active_organization_id TEXT
+          user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS "account" (
@@ -588,64 +573,16 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           updated_at TIMESTAMPTZ NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS "organization" (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          slug TEXT NOT NULL UNIQUE,
-          logo TEXT,
-          created_at TIMESTAMPTZ NOT NULL,
-          metadata TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS "member" (
-          id TEXT PRIMARY KEY,
-          organization_id TEXT NOT NULL REFERENCES "organization"(id) ON DELETE CASCADE,
-          user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
-          role TEXT NOT NULL DEFAULT 'member',
-          created_at TIMESTAMPTZ NOT NULL
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS member_org_user_idx
-          ON "member"(organization_id, user_id);
-
-        CREATE TABLE IF NOT EXISTS "invitation" (
-          id TEXT PRIMARY KEY,
-          organization_id TEXT NOT NULL REFERENCES "organization"(id) ON DELETE CASCADE,
-          email TEXT NOT NULL,
-          role TEXT,
-          status TEXT NOT NULL DEFAULT 'pending',
-          expires_at TIMESTAMPTZ NOT NULL,
-          created_at TIMESTAMPTZ NOT NULL,
-          inviter_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE
-        );
-
         CREATE TABLE IF NOT EXISTS app_settings (
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL,
           updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
         );
 
-        CREATE TABLE IF NOT EXISTS invite_codes (
-          id TEXT PRIMARY KEY,
-          code TEXT NOT NULL UNIQUE,
-          note TEXT,
-          grant_org_id TEXT REFERENCES "organization"(id) ON DELETE SET NULL,
-          grant_role TEXT NOT NULL DEFAULT 'member' CHECK (grant_role IN ('member', 'admin')),
-          max_uses INTEGER NOT NULL DEFAULT 1,
-          used_count INTEGER NOT NULL DEFAULT 0,
-          expires_at TEXT,
-          created_by TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
-          created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-        );
-
-        CREATE INDEX IF NOT EXISTS invite_codes_created_idx
-          ON invite_codes(created_at);
-
         CREATE TABLE IF NOT EXISTS spaces (
           id TEXT PRIMARY KEY,
-          org_id TEXT NOT NULL REFERENCES "organization"(id) ON DELETE CASCADE,
           visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('shared', 'private')),
-          owner_user_id TEXT REFERENCES "user"(id) ON DELETE CASCADE,
+          owner_user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
           slug TEXT NOT NULL,
           name TEXT NOT NULL,
           icon TEXT,
@@ -655,10 +592,39 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
         );
 
-        CREATE UNIQUE INDEX IF NOT EXISTS spaces_org_slug_idx
-          ON spaces(org_id, slug);
-        CREATE INDEX IF NOT EXISTS spaces_org_visibility_idx
-          ON spaces(org_id, visibility, sort_order);
+        CREATE UNIQUE INDEX IF NOT EXISTS spaces_owner_slug_idx
+          ON spaces(owner_user_id, slug);
+        CREATE INDEX IF NOT EXISTS spaces_visibility_sort_idx
+          ON spaces(visibility, sort_order);
+
+        CREATE TABLE IF NOT EXISTS space_members (
+          space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+          role TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'editor', 'viewer')),
+          created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+          PRIMARY KEY (space_id, user_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS space_members_user_idx
+          ON space_members(user_id);
+
+        CREATE TABLE IF NOT EXISTS invite_codes (
+          id TEXT PRIMARY KEY,
+          code TEXT NOT NULL UNIQUE,
+          note TEXT,
+          grant_space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+          grant_role TEXT NOT NULL DEFAULT 'editor' CHECK (grant_role IN ('editor', 'viewer')),
+          max_uses INTEGER NOT NULL DEFAULT 1,
+          used_count INTEGER NOT NULL DEFAULT 0,
+          expires_at TEXT,
+          created_by TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+          created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+        );
+
+        CREATE INDEX IF NOT EXISTS invite_codes_created_idx
+          ON invite_codes(created_at);
+        CREATE INDEX IF NOT EXISTS invite_codes_space_idx
+          ON invite_codes(grant_space_id);
 
         CREATE TABLE IF NOT EXISTS nodes (
           id TEXT PRIMARY KEY,
@@ -718,7 +684,6 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
 
         CREATE TABLE IF NOT EXISTS media (
           id TEXT PRIMARY KEY,
-          org_id TEXT NOT NULL REFERENCES "organization"(id) ON DELETE CASCADE,
           space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
           sha256 TEXT NOT NULL,
           filename TEXT NOT NULL,
@@ -731,8 +696,10 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
         );
 
-        CREATE INDEX IF NOT EXISTS media_org_sha_idx
-          ON media(org_id, sha256);
+        CREATE INDEX IF NOT EXISTS media_space_sha_idx
+          ON media(space_id, sha256);
+        CREATE INDEX IF NOT EXISTS media_creator_sha_idx
+          ON media(created_by, sha256);
 
         CREATE TABLE IF NOT EXISTS media_refs (
           media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
@@ -742,7 +709,6 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
 
         CREATE TABLE IF NOT EXISTS mcp_tokens (
           id TEXT PRIMARY KEY,
-          org_id TEXT NOT NULL REFERENCES "organization"(id) ON DELETE CASCADE,
           user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
           name TEXT NOT NULL,
           prefix TEXT NOT NULL,
@@ -752,6 +718,9 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           expires_at TEXT,
           created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
         );
+
+        CREATE INDEX IF NOT EXISTS mcp_tokens_user_idx
+          ON mcp_tokens(user_id);
 
         CREATE TABLE IF NOT EXISTS comment_threads (
           id TEXT PRIMARY KEY,
@@ -785,14 +754,13 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
         CREATE TABLE IF NOT EXISTS nodes_search (
           node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
           space_id TEXT NOT NULL,
-          org_id TEXT NOT NULL,
           type TEXT NOT NULL,
           title TEXT NOT NULL,
           body TEXT NOT NULL
         );
 
-        CREATE INDEX IF NOT EXISTS nodes_search_org_space_idx
-          ON nodes_search(org_id, space_id);
+        CREATE INDEX IF NOT EXISTS nodes_search_space_idx
+          ON nodes_search(space_id);
       `);
 
       await client.query(`

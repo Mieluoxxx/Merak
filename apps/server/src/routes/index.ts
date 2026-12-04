@@ -133,8 +133,8 @@ export function mountCoreRoutes(
 
     const signupCtx: SignupExecutionContext = {
       isBootstrapAdmin,
-      grantOrgId: reserved?.grantOrgId ?? null,
-      grantRole: reserved?.grantRole ?? "member",
+      grantSpaceId: reserved?.grantSpaceId ?? null,
+      grantRole: reserved?.grantRole ?? "editor",
       inviteCodeId: reserved?.inviteId ?? null,
       inviteConsumed: false,
     };
@@ -166,6 +166,8 @@ export function mountCoreRoutes(
   const protectedPatterns = [
     API_ROUTES.me,
     API_ROUTES.wsTicket,
+    API_ROUTES.invitesRedeem,
+    API_ROUTES.usersSearch,
     API_ROUTES.adminSettings,
     API_ROUTES.adminInviteCodes,
     `${API_ROUTES.adminInviteCodes}/*`,

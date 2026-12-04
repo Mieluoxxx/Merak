@@ -7,8 +7,6 @@ const DEFAULT_WS_TICKET_TTL_MS = 60 * 1000;
 
 interface WsTicketPayload {
   userId: string;
-  orgId: string;
-  role: string;
   isAdmin: boolean;
   userName?: string;
   userEmail?: string;
@@ -35,8 +33,6 @@ export function createWsTicket(
   const exp = Date.now() + ttlMs;
   const payload: WsTicketPayload = {
     userId: ctx.userId,
-    orgId: ctx.orgId,
-    role: ctx.role,
     isAdmin: ctx.isAdmin,
     ...(ctx.userName !== undefined ? { userName: ctx.userName } : {}),
     ...(ctx.userEmail !== undefined ? { userEmail: ctx.userEmail } : {}),
@@ -90,25 +86,21 @@ export function verifyWsTicket(
     if (
       typeof parsed.exp !== "number" ||
       parsed.exp <= Date.now() ||
-      typeof parsed.userId !== "string" ||
-      typeof parsed.orgId !== "string" ||
-      typeof parsed.role !== "string"
+      typeof parsed.userId !== "string"
     ) {
       return null;
     }
 
     return {
       userId: parsed.userId,
-      orgId: parsed.orgId,
-      role: parsed.role,
       isAdmin: Boolean(parsed.isAdmin),
-      userName: parsed.userName,
-      userEmail: parsed.userEmail,
+      ...(parsed.userName !== undefined ? { userName: parsed.userName } : {}),
+      ...(parsed.userEmail !== undefined ? { userEmail: parsed.userEmail } : {}),
       authType: parsed.authType === "mcp-token" ? "mcp-token" : "session",
       actorType: parsed.actorType === "agent" ? "agent" : "human",
-      tokenId: parsed.tokenId,
-      tokenName: parsed.tokenName,
-      tokenScopes: parsed.tokenScopes,
+      ...(parsed.tokenId !== undefined ? { tokenId: parsed.tokenId } : {}),
+      ...(parsed.tokenName !== undefined ? { tokenName: parsed.tokenName } : {}),
+      ...(parsed.tokenScopes !== undefined ? { tokenScopes: parsed.tokenScopes } : {}),
     };
   } catch {
     return null;

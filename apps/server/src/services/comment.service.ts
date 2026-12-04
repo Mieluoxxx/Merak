@@ -3,6 +3,7 @@ import type {
   CommentThreadDto,
   CreateCommentThreadInput,
   ReplyCommentInput,
+  SpaceMemberRole,
   UpdateCommentMessageInput,
   UpdateCommentThreadInput,
 } from "@merak/shared";
@@ -10,7 +11,7 @@ import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { MerakDb } from "../auth/index.js";
 import {
-  canViewSpace,
+  assertSpaceRole,
   requireSpaceAccess,
   requireWritePermission,
 } from "../auth/middleware.js";
@@ -36,33 +37,44 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
   async function assertNodeAccess(
     ctx: AuthContext,
     nodeId: string,
-    requireWrite: boolean,
-  ): Promise<{ node: NodeRow; space: SpaceRow }> {
+    requireTokenWrite: boolean,
+  ): Promise<{ node: NodeRow; space: SpaceRow; role: SpaceMemberRole }> {
     const rows = await db
       .select({
         node: schema.nodes,
         space: schema.spaces,
+        role: schema.spaceMembers.role,
       })
       .from(schema.nodes)
       .innerJoin(schema.spaces, eq(schema.nodes.spaceId, schema.spaces.id))
+      .innerJoin(
+        schema.spaceMembers,
+        and(
+          eq(schema.spaceMembers.spaceId, schema.spaces.id),
+          eq(schema.spaceMembers.userId, ctx.userId),
+        ),
+      )
       .where(
         and(
           eq(schema.nodes.id, nodeId),
-          eq(schema.spaces.orgId, ctx.orgId),
           isNull(schema.nodes.deletedAt),
         ),
       )
       .limit(1);
 
     const match = rows[0];
-    if (!match || !canViewSpace(ctx, match.space)) {
+    if (!match) {
       throw new NotFoundError("Node not found");
     }
     requireSpaceAccess(ctx, match.space.id);
-    if (requireWrite) {
+    if (requireTokenWrite) {
       requireWritePermission(ctx);
     }
-    return match;
+    return {
+      node: match.node,
+      space: match.space,
+      role: match.role as SpaceMemberRole,
+    };
   }
 
   async function hydrateThreads(rows: ThreadRow[]): Promise<CommentThreadDto[]> {
@@ -140,7 +152,6 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
   function publishCommentChanged(ctx: AuthContext, spaceId: string, nodeId: string): void {
     realtime.publish({
       type: "comment.changed",
-      orgId: ctx.orgId,
       spaceId,
       nodeId,
       actorId: ctx.userId,
@@ -281,8 +292,11 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
     },
 
     async updateThread(ctx, nodeId, threadId, input: UpdateCommentThreadInput) {
-      const { space } = await assertNodeAccess(ctx, nodeId, true);
-      await getHydratedThreadOrThrow(nodeId, threadId);
+      const { space, role } = await assertNodeAccess(ctx, nodeId, true);
+      const thread = await getHydratedThreadOrThrow(nodeId, threadId);
+      if (role === "viewer" && thread.createdBy !== ctx.userId) {
+        throw new ForbiddenError("Viewers can only update comment threads they created");
+      }
 
       const now = new Date().toISOString();
       const updates: Partial<typeof schema.commentThreads.$inferInsert> = {
@@ -312,7 +326,7 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
     },
 
     async updateMessage(ctx, nodeId, threadId, messageId, input: UpdateCommentMessageInput) {
-      const { space } = await assertNodeAccess(ctx, nodeId, true);
+      const { space, role } = await assertNodeAccess(ctx, nodeId, true);
       await getHydratedThreadOrThrow(nodeId, threadId);
 
       const rows = await db
@@ -325,7 +339,7 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
       if (!message) {
         throw new NotFoundError("Comment message not found");
       }
-      if (message.authorId !== ctx.userId && ctx.role !== "owner" && ctx.role !== "admin") {
+      if (message.authorId !== ctx.userId && role !== "owner") {
         throw new ForbiddenError("Cannot edit another user's comment");
       }
 
@@ -345,7 +359,7 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
     },
 
     async deleteMessage(ctx, nodeId, threadId, messageId) {
-      const { space } = await assertNodeAccess(ctx, nodeId, true);
+      const { space, role } = await assertNodeAccess(ctx, nodeId, true);
       await getHydratedThreadOrThrow(nodeId, threadId);
 
       const rows = await db
@@ -358,7 +372,7 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
       if (!message) {
         throw new NotFoundError("Comment message not found");
       }
-      if (message.authorId !== ctx.userId && ctx.role !== "owner" && ctx.role !== "admin") {
+      if (message.authorId !== ctx.userId && role !== "owner") {
         throw new ForbiddenError("Cannot delete another user's comment");
       }
 
@@ -387,9 +401,9 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
     },
 
     async deleteThread(ctx, nodeId, threadId) {
-      const { space } = await assertNodeAccess(ctx, nodeId, true);
+      const { space, role } = await assertNodeAccess(ctx, nodeId, true);
       const thread = await getHydratedThreadOrThrow(nodeId, threadId);
-      if (thread.createdBy !== ctx.userId && ctx.role !== "owner" && ctx.role !== "admin") {
+      if (thread.createdBy !== ctx.userId && role !== "owner") {
         throw new ForbiddenError("Cannot delete another user's comment thread");
       }
 
@@ -437,7 +451,7 @@ export function createCommentService(deps: CommentServiceDeps): CommentService {
     },
 
     async getOpenCountsBySpace(ctx: AuthContext, spaceId: string): Promise<Map<string, number>> {
-      requireSpaceAccess(ctx, spaceId);
+      await assertSpaceRole(db, ctx, spaceId, "viewer");
       const rows = await db
         .select({ nodeId: schema.commentThreads.nodeId })
         .from(schema.commentThreads)

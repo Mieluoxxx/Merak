@@ -95,6 +95,7 @@ export interface NodeTreeProps {
   spaceId: string;
   nodes?: NodeTreeItemDto[];
   selectedNodeId?: string | null;
+  readOnly?: boolean;
   showRootCreateButton?: boolean;
   onSelectNode: (nodeId: string, spaceId: string) => void;
   onNodeCreated?: (node: NodeDetailDto) => void;
@@ -143,15 +144,17 @@ const styles = stylex.create({
   treeRoot: {
     display: "flex",
     flexDirection: "column",
-    gap: "1px",
+    gap: "3px",
     outline: "none",
   },
   group: {
     display: "flex",
     flexDirection: "column",
-    gap: "1px",
-    paddingLeft: space.md,
-    marginLeft: space.sm,
+    gap: "3px",
+    marginTop: "3px",
+    marginBottom: "2px",
+    paddingLeft: space.sm,
+    marginLeft: "14px",
     borderLeftWidth: "1px",
     borderLeftStyle: "solid",
     borderLeftColor: colors.borderSubtle,
@@ -161,18 +164,23 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: space.xxs,
-    borderRadius: radius.sm,
+    minHeight: "30px",
+    borderRadius: "8px",
     paddingBlock: "3px",
-    paddingInline: space.xs,
+    paddingInline: "8px",
     color: colors.textMuted,
     fontSize: font.sizeSm,
     backgroundColor: {
       default: "transparent",
       ":hover": colors.bgHover,
     },
+    transition: "background-color 150ms ease",
   },
   rowSelected: {
-    backgroundColor: colors.bgActive,
+    backgroundColor: {
+      default: colors.bgActive,
+      ":hover": colors.bgActive,
+    },
     color: colors.text,
     fontWeight: 500,
   },
@@ -273,7 +281,7 @@ const styles = stylex.create({
     padding: 0,
   },
   emptyHint: {
-    paddingLeft: "20px",
+    paddingLeft: "28px",
     paddingRight: space.sm,
     paddingBlock: "4px",
     fontSize: font.sizeXs,
@@ -344,6 +352,7 @@ function NodeTypeIcon({
 interface SortableTreeBranchProps {
   node: NodeTreeItemDto;
   selectedNodeId: string | null;
+  readOnly: boolean;
   expandedSet: ReadonlySet<string>;
   activeDragId: string | null;
   overNodeId: string | null;
@@ -359,6 +368,7 @@ interface SortableTreeBranchProps {
 function SortableTreeBranch({
   node,
   selectedNodeId,
+  readOnly,
   expandedSet,
   activeDragId,
   overNodeId,
@@ -380,6 +390,7 @@ function SortableTreeBranch({
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: node.id,
+    disabled: readOnly,
   });
 
   const sortableStyle = {
@@ -404,15 +415,17 @@ function SortableTreeBranch({
           isOver && dropIntent === "after" && styles.rowDropAfter,
         )}
       >
-        <button
-          type="button"
-          aria-label={`Drag ${node.title}`}
-          {...attributes}
-          {...listeners}
-          {...stylex.props(styles.dragHandle)}
-        >
-          <GripVertical size={12} />
-        </button>
+        {!readOnly ? (
+          <button
+            type="button"
+            aria-label={`Drag ${node.title}`}
+            {...attributes}
+            {...listeners}
+            {...stylex.props(styles.dragHandle)}
+          >
+            <GripVertical size={12} />
+          </button>
+        ) : null}
 
         {isBranch ? (
           <TreeItemIndicator {...stylex.props(styles.indicator)}>
@@ -437,7 +450,8 @@ function SortableTreeBranch({
           </span>
         </TreeItemLabel>
 
-        <div {...stylex.props(styles.rowActions)}>
+        {!readOnly ? (
+          <div {...stylex.props(styles.rowActions)}>
           <Menu>
             <MenuTrigger
               data-merak-sidebar-action="true"
@@ -532,6 +546,7 @@ function SortableTreeBranch({
             </MenuContent>
           </Menu>
         </div>
+        ) : null}
       </div>
 
       {isBranch ? (
@@ -542,6 +557,7 @@ function SortableTreeBranch({
                 key={child.id}
                 node={child}
                 selectedNodeId={selectedNodeId}
+                readOnly={readOnly}
                 expandedSet={expandedSet}
                 activeDragId={activeDragId}
                 overNodeId={overNodeId}
@@ -580,6 +596,7 @@ export function NodeTree({
   spaceId,
   nodes: providedNodes,
   selectedNodeId = null,
+  readOnly = false,
   showRootCreateButton = false,
   onSelectNode,
   onNodeCreated,
@@ -800,7 +817,7 @@ export function NodeTree({
 
   return (
     <div data-slot="merak-node-tree" {...stylex.props(styles.wrapper)}>
-      {showRootCreateButton ? (
+      {showRootCreateButton && !readOnly ? (
         <Menu>
           <MenuTrigger>
             <Plus size={13} />
@@ -887,6 +904,7 @@ export function NodeTree({
                   key={node.id}
                   node={node}
                   selectedNodeId={selectedNodeId}
+                  readOnly={readOnly}
                   expandedSet={expandedSet}
                   activeDragId={activeDragId}
                   overNodeId={overNodeId}

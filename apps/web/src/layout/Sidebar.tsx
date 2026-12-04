@@ -1,5 +1,11 @@
 import type { NodeDetailDto, NodeType, SpaceDto, SpaceVisibility } from "@merak/shared";
 import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
   Button,
   Collapsible,
   CollapsiblePanel,
@@ -52,6 +58,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Users,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 import type { WorkbenchView } from "../features/agent/bridge.js";
@@ -61,7 +68,8 @@ import {
   updateSpace,
   workspaceQueryKeys,
 } from "../features/api/workspace-api.js";
-import { TeamSwitcher } from "../features/auth/TeamSwitcher.js";
+import { AccountMenu } from "../features/auth/AccountMenu.js";
+import { SpaceShareDialog } from "../features/spaces/SpaceShareDialog.js";
 import { NodeTree } from "./NodeTree.js";
 
 export interface SidebarProps {
@@ -75,9 +83,9 @@ export interface SidebarProps {
   onSelectNode: (nodeId: string, spaceId: string) => void;
   onOpenCommandPalette?: () => void;
   onSpaceCreated?: (space: SpaceDto) => void;
+  onSpaceLeft?: (spaceId: string) => void;
   onNodeCreated?: (node: NodeDetailDto) => void;
   onNodeDeleted?: (nodeId: string, spaceId: string) => void;
-  onOrganizationChanged?: (organizationId: string) => void;
   onSignedOut?: () => void;
 }
 
@@ -179,7 +187,7 @@ const styles = stylex.create({
   section: {
     display: "flex",
     flexDirection: "column",
-    gap: "2px",
+    gap: "3px",
   },
   sectionHeader: {
     display: "flex",
@@ -225,7 +233,7 @@ const styles = stylex.create({
       default: "30px",
       [COARSE_POINTER]: "40px",
     },
-    borderRadius: "7px",
+    borderRadius: "8px",
     paddingBlock: "3px",
     paddingInline: "8px",
     backgroundColor: {
@@ -281,8 +289,9 @@ const styles = stylex.create({
     transform: "rotate(90deg)",
   },
   spaceTreeWrap: {
-    paddingLeft: "6px",
-    paddingTop: "2px",
+    paddingLeft: 0,
+    paddingTop: "4px",
+    paddingBottom: "2px",
   },
   emptySpaces: {
     paddingInline: "8px",
@@ -374,9 +383,9 @@ export function Sidebar({
   onSelectNode,
   onOpenCommandPalette,
   onSpaceCreated,
+  onSpaceLeft,
   onNodeCreated,
   onNodeDeleted,
-  onOrganizationChanged,
   onSignedOut,
 }: SidebarProps) {
   const queryClient = useQueryClient();
@@ -397,6 +406,13 @@ export function Sidebar({
   const [newSpaceName, setNewSpaceName] = useState("");
   const [newSpaceDesc, setNewSpaceDesc] = useState("");
   const [createSpaceError, setCreateSpaceError] = useState<string | null>(null);
+  const [shareSpaceId, setShareSpaceId] = useState<string | null>(null);
+  const [makePrivateTarget, setMakePrivateTarget] = useState<SpaceDto | null>(null);
+
+  const shareTargetSpace = useMemo(
+    () => (shareSpaceId ? spaces.find((s) => s.id === shareSpaceId) ?? null : null),
+    [shareSpaceId, spaces],
+  );
 
   const isSpaceOpen = (spaceId: string): boolean => {
     if (spaceId in openSpaceIds) {
@@ -497,7 +513,8 @@ export function Sidebar({
         ) : (
           list.map((spaceItem) => {
             const expanded = isSpaceOpen(spaceItem.id);
-            const isActiveSpace = activeView === "workspace" && activeSpaceId === spaceItem.id;
+            const isSelectedSpace =
+              activeView === "workspace" && activeSpaceId === spaceItem.id && !selectedNodeId;
 
             return (
               <Collapsible
@@ -510,7 +527,7 @@ export function Sidebar({
                 <div
                   {...stylex.props(
                     styles.spaceRow,
-                    isActiveSpace && styles.spaceRowActive,
+                    isSelectedSpace && styles.spaceRowActive,
                   )}
                 >
                   <CollapsibleTrigger
@@ -527,7 +544,7 @@ export function Sidebar({
                     <span
                       {...stylex.props(
                         styles.spaceIcon,
-                        isActiveSpace && styles.spaceIconActive,
+                        isSelectedSpace && styles.spaceIconActive,
                       )}
                     >
                       <Icon size={14} />
@@ -537,87 +554,113 @@ export function Sidebar({
                     </span>
                   </CollapsibleTrigger>
 
-                  <Menu>
-                    <MenuTrigger
-                      aria-label={`New asset in ${spaceItem.name}`}
-                      {...stylex.props(styles.sectionAddButton)}
-                    >
-                      <Plus size={13} />
-                    </MenuTrigger>
-                    <MenuContent align="end" sideOffset={4}>
-                      <MenuGroup>
-                        <MenuGroupLabel>New in {spaceItem.name}</MenuGroupLabel>
-                        {(["folder", "doc", "excalidraw", "html", "canvas"] as const).map((nodeType) => (
+                  {spaceItem.myRole !== "viewer" ? (
+                    <Menu>
+                      <MenuTrigger
+                        aria-label={`Project actions for ${spaceItem.name}`}
+                        {...stylex.props(styles.sectionAddButton)}
+                      >
+                        <Plus size={13} />
+                      </MenuTrigger>
+                      <MenuContent align="end" sideOffset={4}>
+                        <MenuGroup>
+                          <MenuGroupLabel>New in {spaceItem.name}</MenuGroupLabel>
+                          {(["folder", "doc", "excalidraw", "html", "canvas"] as const).map(
+                            (nodeType) => (
+                              <MenuItem
+                                key={nodeType}
+                                value={`space-create:${spaceItem.id}:${nodeType}`}
+                                onSelect={() =>
+                                  createRootNodeMutation.mutate({
+                                    spaceId: spaceItem.id,
+                                    parentId: null,
+                                    type: nodeType,
+                                    title: DEFAULT_TITLES[nodeType],
+                                  })
+                                }
+                              >
+                                <MenuItemIcon>
+                                  {nodeType === "folder" ? (
+                                    <Folder size={13} />
+                                  ) : nodeType === "doc" ? (
+                                    <FileText size={13} />
+                                  ) : nodeType === "excalidraw" ? (
+                                    <PenTool size={13} />
+                                  ) : nodeType === "html" ? (
+                                    <Blocks size={13} />
+                                  ) : (
+                                    <Network size={13} />
+                                  )}
+                                </MenuItemIcon>
+                                <span>
+                                  {nodeType === "folder"
+                                    ? "Folder"
+                                    : nodeType === "doc"
+                                      ? "Markdown Page"
+                                      : nodeType === "excalidraw"
+                                        ? "Excalidraw Whiteboard"
+                                        : nodeType === "html"
+                                          ? "HTML Artifact"
+                                          : "Infinite Canvas"}
+                                </span>
+                              </MenuItem>
+                            ),
+                          )}
+                        </MenuGroup>
+                        <MenuSeparator />
+                        <MenuItem
+                          value={`space-share:${spaceItem.id}`}
+                          onSelect={() => setShareSpaceId(spaceItem.id)}
+                        >
+                          <MenuItemIcon>
+                            <Users size={13} />
+                          </MenuItemIcon>
+                          <span>
+                            {spaceItem.myRole === "owner" ? "Share & Members" : "View Members"}
+                          </span>
+                        </MenuItem>
+                        {spaceItem.myRole === "owner" ? (
                           <MenuItem
-                            key={nodeType}
-                            value={`space-create:${spaceItem.id}:${nodeType}`}
-                            onSelect={() =>
-                              createRootNodeMutation.mutate({
+                            value={`space-visibility:${spaceItem.id}`}
+                            onSelect={() => {
+                              if (
+                                spaceItem.visibility === "shared" &&
+                                spaceItem.memberCount > 1
+                              ) {
+                                setMakePrivateTarget(spaceItem);
+                                return;
+                              }
+                              updateSpaceVisibilityMutation.mutate({
                                 spaceId: spaceItem.id,
-                                parentId: null,
-                                type: nodeType,
-                                title: DEFAULT_TITLES[nodeType],
-                              })
-                            }
+                                visibility:
+                                  spaceItem.visibility === "shared" ? "private" : "shared",
+                              });
+                            }}
                           >
                             <MenuItemIcon>
-                              {nodeType === "folder" ? (
-                                <Folder size={13} />
-                              ) : nodeType === "doc" ? (
-                                <FileText size={13} />
-                              ) : nodeType === "excalidraw" ? (
-                                <PenTool size={13} />
-                              ) : nodeType === "html" ? (
-                                <Blocks size={13} />
+                              {spaceItem.visibility === "shared" ? (
+                                <Lock size={13} />
                               ) : (
-                                <Network size={13} />
+                                <Globe size={13} />
                               )}
                             </MenuItemIcon>
                             <span>
-                              {nodeType === "folder"
-                                ? "Folder"
-                                : nodeType === "doc"
-                                  ? "Markdown Page"
-                                  : nodeType === "excalidraw"
-                                    ? "Excalidraw Whiteboard"
-                                    : nodeType === "html"
-                                      ? "HTML Artifact"
-                                      : "Infinite Canvas"}
+                              {spaceItem.visibility === "shared"
+                                ? "Move to Private"
+                                : "Move to Shared"}
                             </span>
                           </MenuItem>
-                        ))}
-                      </MenuGroup>
-                      <MenuSeparator />
-                      <MenuItem
-                        value={`space-visibility:${spaceItem.id}`}
-                        onSelect={() =>
-                          updateSpaceVisibilityMutation.mutate({
-                            spaceId: spaceItem.id,
-                            visibility: spaceItem.visibility === "shared" ? "private" : "shared",
-                          })
-                        }
-                      >
-                        <MenuItemIcon>
-                          {spaceItem.visibility === "shared" ? (
-                            <Lock size={13} />
-                          ) : (
-                            <Globe size={13} />
-                          )}
-                        </MenuItemIcon>
-                        <span>
-                          {spaceItem.visibility === "shared"
-                            ? "Move to Private"
-                            : "Move to Shared"}
-                        </span>
-                      </MenuItem>
-                    </MenuContent>
-                  </Menu>
+                        ) : null}
+                      </MenuContent>
+                    </Menu>
+                  ) : null}
                 </div>
 
                 <CollapsiblePanel {...stylex.props(styles.spaceTreeWrap)}>
                   <NodeTree
                     spaceId={spaceItem.id}
                     selectedNodeId={activeView === "workspace" ? selectedNodeId : null}
+                    readOnly={spaceItem.myRole === "viewer"}
                     onSelectNode={(nodeId, nodeSpaceId) => {
                       onSelectView("workspace");
                       onSelectSpace(nodeSpaceId);
@@ -712,13 +755,58 @@ export function Sidebar({
       </ScrollArea>
 
       <div {...stylex.props(styles.bottomSwitcher)}>
-        <TeamSwitcher
+        <AccountMenu
           isAdmin={isAdmin}
           onOpenAdmin={() => onSelectView("admin")}
-          onOrganizationChanged={onOrganizationChanged}
           onSignedOut={onSignedOut}
         />
       </div>
+
+      <SpaceShareDialog
+        space={shareTargetSpace}
+        open={Boolean(shareTargetSpace)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setShareSpaceId(null);
+        }}
+        onLeftSpace={(leftId) => {
+          setShareSpaceId(null);
+          onSpaceLeft?.(leftId);
+        }}
+      />
+
+      <AlertDialog
+        open={Boolean(makePrivateTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setMakePrivateTarget(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>Move "{makePrivateTarget?.name}" to Private?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This will remove all other collaborators (
+            {Math.max(0, (makePrivateTarget?.memberCount ?? 1) - 1)}) and revoke active project
+            invite links.
+          </AlertDialogDescription>
+          <Inline justify="end" gap="sm" xstyle={styles.dialogFooter}>
+            <AlertDialogClose>Cancel</AlertDialogClose>
+            <Button
+              type="button"
+              data-variant="solid"
+              onClick={() => {
+                if (!makePrivateTarget) return;
+                updateSpaceVisibilityMutation.mutate({
+                  spaceId: makePrivateTarget.id,
+                  visibility: "private",
+                });
+                setMakePrivateTarget(null);
+              }}
+            >
+              Move to Private
+            </Button>
+          </Inline>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog open={createSpaceOpen} onOpenChange={(nextOpen) => setCreateSpaceOpen(nextOpen)}>
         <DialogBackdrop />

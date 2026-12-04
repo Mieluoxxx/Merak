@@ -2,7 +2,6 @@ import { z } from "zod";
 
 export const mediaDtoSchema = z.object({
   id: z.string(),
-  orgId: z.string(),
   spaceId: z.string().nullable(),
   sha256: z.string(),
   filename: z.string(),

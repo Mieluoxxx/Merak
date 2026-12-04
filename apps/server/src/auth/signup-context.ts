@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { AssignableSpaceMemberRole } from "@merak/shared";
 
 export interface SignupExecutionContext {
   isBootstrapAdmin: boolean;
-  grantOrgId: string | null;
-  grantRole: "member" | "admin";
+  grantSpaceId: string | null;
+  grantRole: AssignableSpaceMemberRole;
   inviteCodeId: string | null;
   inviteConsumed: boolean;
 }

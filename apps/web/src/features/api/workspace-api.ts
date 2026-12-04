@@ -1,4 +1,5 @@
 import {
+  type AddSpaceMemberInput,
   type AdminSettingsDto,
   API_ROUTES,
   type BackupOverviewDto,
@@ -9,6 +10,7 @@ import {
   type CreateMcpTokenInput,
   type CreateNodeInput,
   type CreateSpaceInput,
+  type CreateSpaceInviteCodeInput,
   type CurrentActorDto,
   type InviteCodeDto,
   type McpTokenDto,
@@ -20,15 +22,19 @@ import {
   type NodeRevisionDto,
   type NodeTreeItemDto,
   type PublicAuthConfigDto,
+  type RedeemInviteCodeResult,
   type RegistrationMode,
   type ReplyCommentInput,
   type SearchResultDto,
   type SpaceDto,
+  type SpaceMemberDto,
   type SpaceVisibility,
   type UpdateCommentMessageInput,
   type UpdateCommentThreadInput,
   type UpdateNodeInput,
   type UpdateSpaceInput,
+  type UpdateSpaceMemberInput,
+  type UserSearchResultDto,
   type WsTicketResponseDto,
 } from "@merak/shared";
 import { apiFetch } from "../../lib/api.js";
@@ -41,6 +47,9 @@ export const workspaceQueryKeys = {
   adminBackups: () => ["admin-backups"] as const,
   spaces: (visibility?: SpaceVisibility) =>
     visibility ? (["spaces", visibility] as const) : (["spaces"] as const),
+  spaceMembers: (spaceId: string) => ["space-members", spaceId] as const,
+  spaceInvites: (spaceId: string) => ["space-invites", spaceId] as const,
+  usersSearch: (query: string) => ["users-search", query] as const,
   tree: (spaceId: string) => ["tree", spaceId] as const,
   node: (nodeId: string) => ["node", nodeId] as const,
   revisions: (nodeId: string) => ["revisions", nodeId] as const,
@@ -121,6 +130,72 @@ export async function deleteSpace(spaceId: string): Promise<void> {
   await apiFetch<unknown>(API_ROUTES.spaceById(spaceId), {
     method: "DELETE",
   });
+}
+
+// Project Members & Invites
+export async function fetchSpaceMembers(spaceId: string): Promise<SpaceMemberDto[]> {
+  return apiFetch<SpaceMemberDto[]>(API_ROUTES.spaceMembers(spaceId));
+}
+
+export async function addSpaceMember(
+  spaceId: string,
+  input: AddSpaceMemberInput,
+): Promise<SpaceMemberDto> {
+  return apiFetch<SpaceMemberDto>(API_ROUTES.spaceMembers(spaceId), {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateSpaceMemberRole(
+  spaceId: string,
+  userId: string,
+  input: UpdateSpaceMemberInput,
+): Promise<SpaceMemberDto> {
+  return apiFetch<SpaceMemberDto>(API_ROUTES.spaceMemberById(spaceId, userId), {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function removeSpaceMember(spaceId: string, userId: string): Promise<void> {
+  await apiFetch<unknown>(API_ROUTES.spaceMemberById(spaceId, userId), {
+    method: "DELETE",
+  });
+}
+
+export async function fetchSpaceInvites(spaceId: string): Promise<InviteCodeDto[]> {
+  return apiFetch<InviteCodeDto[]>(API_ROUTES.spaceInvites(spaceId));
+}
+
+export async function createSpaceInvite(
+  spaceId: string,
+  input: CreateSpaceInviteCodeInput,
+): Promise<InviteCodeDto> {
+  return apiFetch<InviteCodeDto>(API_ROUTES.spaceInvites(spaceId), {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteSpaceInvite(spaceId: string, inviteId: string): Promise<void> {
+  await apiFetch<unknown>(API_ROUTES.spaceInviteById(spaceId, inviteId), {
+    method: "DELETE",
+  });
+}
+
+export async function redeemInviteCode(code: string): Promise<RedeemInviteCodeResult> {
+  return apiFetch<RedeemInviteCodeResult>(API_ROUTES.invitesRedeem, {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function searchUsers(query: string): Promise<UserSearchResultDto[]> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<UserSearchResultDto[]>(`${API_ROUTES.usersSearch}${suffix}`);
 }
 
 // Nodes & Tree

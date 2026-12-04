@@ -19,7 +19,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
   private readonly db: MerakDb;
   private readonly clients = new Map<WsClientSocket, ClientSession>();
   private readonly spaceSubscribers = new Map<string, Set<WsClientSocket>>();
-  private readonly orgClients = new Map<string, Set<WsClientSocket>>();
+  private readonly userClients = new Map<string, Set<WsClientSocket>>();
 
   constructor(db: MerakDb) {
     this.db = db;
@@ -30,12 +30,12 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       ctx,
       subscribedSpaces: new Set(),
     });
-    let orgSet = this.orgClients.get(ctx.orgId);
-    if (!orgSet) {
-      orgSet = new Set();
-      this.orgClients.set(ctx.orgId, orgSet);
+    let userSet = this.userClients.get(ctx.userId);
+    if (!userSet) {
+      userSet = new Set();
+      this.userClients.set(ctx.userId, userSet);
     }
-    orgSet.add(ws);
+    userSet.add(ws);
   }
 
   removeClient(ws: WsClientSocket): void {
@@ -52,15 +52,23 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       }
     }
 
-    const orgSet = this.orgClients.get(session.ctx.orgId);
-    if (orgSet) {
-      orgSet.delete(ws);
-      if (orgSet.size === 0) {
-        this.orgClients.delete(session.ctx.orgId);
+    const userSet = this.userClients.get(session.ctx.userId);
+    if (userSet) {
+      userSet.delete(ws);
+      if (userSet.size === 0) {
+        this.userClients.delete(session.ctx.userId);
       }
     }
 
     this.clients.delete(ws);
+  }
+
+  revokeSpaceSubscription(userId: string, spaceId: string): void {
+    const userSet = this.userClients.get(userId);
+    if (!userSet) return;
+    for (const ws of [...userSet]) {
+      this.unsubscribe(ws, spaceId);
+    }
   }
 
   async subscribe(ws: WsClientSocket, spaceId: string): Promise<boolean> {
@@ -72,18 +80,18 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       return false;
     }
 
-    const found = await this.db
-      .select({ id: schema.spaces.id })
-      .from(schema.spaces)
+    const membership = await this.db
+      .select({ spaceId: schema.spaceMembers.spaceId })
+      .from(schema.spaceMembers)
       .where(
         and(
-          eq(schema.spaces.id, spaceId),
-          eq(schema.spaces.orgId, session.ctx.orgId),
+          eq(schema.spaceMembers.spaceId, spaceId),
+          eq(schema.spaceMembers.userId, session.ctx.userId),
         ),
       )
       .limit(1);
 
-    if (found.length === 0) {
+    if (membership.length === 0) {
       this.safeSend(ws, JSON.stringify({ type: "error", message: "Space not found" }));
       return false;
     }
@@ -141,35 +149,48 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     }
   }
 
-  publish(event: WsServerEvent): void {
+  publish(event: WsServerEvent, opts?: { targetUserIds?: string[] }): void {
     const payload = JSON.stringify(event);
 
-    if (
-      event.type === "space.changed" ||
-      event.type === "media.created" ||
-      event.type === "media.deleted"
-    ) {
-      const orgSet = this.orgClients.get(event.orgId);
-      if (!orgSet) return;
-      for (const ws of [...orgSet]) {
-        const session = this.clients.get(ws);
-        if (!session) continue;
-        if (event.spaceId && !canAccessSpace(session.ctx, event.spaceId)) {
-          continue;
+    if (opts?.targetUserIds && opts.targetUserIds.length > 0) {
+      const sent = new Set<WsClientSocket>();
+      for (const userId of new Set(opts.targetUserIds)) {
+        const userSet = this.userClients.get(userId);
+        if (!userSet) continue;
+        for (const ws of [...userSet]) {
+          if (sent.has(ws)) continue;
+          const session = this.clients.get(ws);
+          if (!session) continue;
+          if (event.spaceId && !canAccessSpace(session.ctx, event.spaceId)) {
+            continue;
+          }
+          sent.add(ws);
+          this.safeSend(ws, payload);
         }
+      }
+      return;
+    }
+
+    if (
+      (event.type === "media.created" || event.type === "media.deleted") &&
+      event.spaceId === null
+    ) {
+      const userSet = this.userClients.get(event.actorId);
+      if (!userSet) return;
+      for (const ws of [...userSet]) {
         this.safeSend(ws, payload);
       }
       return;
     }
+
+    if (!event.spaceId) return;
 
     const subSet = this.spaceSubscribers.get(event.spaceId);
     if (!subSet) return;
 
     for (const ws of [...subSet]) {
       const session = this.clients.get(ws);
-      if (!session || session.ctx.orgId !== event.orgId) {
-        continue;
-      }
+      if (!session) continue;
       if (!canAccessSpace(session.ctx, event.spaceId)) {
         continue;
       }

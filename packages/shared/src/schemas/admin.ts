@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { assignableSpaceMemberRoleSchema } from "./space.js";
 
 export const registrationModeSchema = z.enum(["open", "invite_only", "closed"]);
 export type RegistrationMode = z.infer<typeof registrationModeSchema>;
 
-export const inviteGrantRoleSchema = z.enum(["member", "admin"]);
+export const inviteGrantRoleSchema = assignableSpaceMemberRoleSchema;
 export type InviteGrantRole = z.infer<typeof inviteGrantRoleSchema>;
 
 export const publicAuthConfigDtoSchema = z.object({
@@ -16,12 +17,18 @@ export const currentActorDtoSchema = z.object({
   userId: z.string(),
   email: z.string(),
   name: z.string(),
-  orgId: z.string(),
-  role: z.string(),
   isAdmin: z.boolean(),
   wsUrl: z.string().nullable().optional(),
 });
 export type CurrentActorDto = z.infer<typeof currentActorDtoSchema>;
+
+export const userSearchResultDtoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  image: z.string().nullable(),
+});
+export type UserSearchResultDto = z.infer<typeof userSearchResultDtoSchema>;
 
 export const wsTicketResponseDtoSchema = z.object({
   ticket: z.string(),
@@ -34,8 +41,8 @@ export const inviteCodeDtoSchema = z.object({
   id: z.string(),
   code: z.string(),
   note: z.string().nullable(),
-  grantOrgId: z.string().nullable(),
-  grantOrgName: z.string().nullable(),
+  grantSpaceId: z.string().nullable(),
+  grantSpaceName: z.string().nullable(),
   grantRole: inviteGrantRoleSchema,
   maxUses: z.number().int().positive(),
   usedCount: z.number().int().nonnegative(),
@@ -50,10 +57,31 @@ export const createInviteCodeInputSchema = z.object({
   note: z.string().trim().max(120).nullable().optional(),
   maxUses: z.number().int().min(1).max(1000).default(1),
   expiresInHours: z.number().int().min(1).max(24 * 365).nullable().optional(),
-  grantToActiveOrg: z.boolean().default(false),
-  grantRole: inviteGrantRoleSchema.default("member"),
+  grantSpaceId: z.string().trim().min(1).nullable().optional(),
+  grantRole: inviteGrantRoleSchema.default("editor"),
 });
 export type CreateInviteCodeInput = z.infer<typeof createInviteCodeInputSchema>;
+
+export const createSpaceInviteCodeInputSchema = z.object({
+  note: z.string().trim().max(120).nullable().optional(),
+  maxUses: z.number().int().min(1).max(1000).default(5),
+  expiresInHours: z.number().int().min(1).max(24 * 365).nullable().optional(),
+  grantRole: inviteGrantRoleSchema.default("editor"),
+});
+export type CreateSpaceInviteCodeInput = z.infer<typeof createSpaceInviteCodeInputSchema>;
+
+export const redeemInviteCodeInputSchema = z.object({
+  code: z.string().trim().min(1).max(64),
+});
+export type RedeemInviteCodeInput = z.infer<typeof redeemInviteCodeInputSchema>;
+
+export const redeemInviteCodeResultSchema = z.object({
+  spaceId: z.string(),
+  spaceName: z.string(),
+  role: z.enum(["owner", "editor", "viewer"]),
+  alreadyMember: z.boolean(),
+});
+export type RedeemInviteCodeResult = z.infer<typeof redeemInviteCodeResultSchema>;
 
 export const adminSettingsDtoSchema = z.object({
   registrationMode: registrationModeSchema,
@@ -99,4 +127,3 @@ export const backupOverviewDtoSchema = z.object({
   storageProvider: z.enum(["local", "supabase", "gcs"]).optional(),
 });
 export type BackupOverviewDto = z.infer<typeof backupOverviewDtoSchema>;
-

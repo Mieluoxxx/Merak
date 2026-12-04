@@ -104,4 +104,31 @@
     background: transparent;
     padding: 0;
   }
+
+  /* Keep app shell and interactive chrome non-selectable like a native desktop app, while preserving content text selection. */
+  :where(
+    button,
+    summary,
+    label,
+    legend,
+    [role="button"],
+    [role="menuitem"],
+    [role="tab"],
+    [role="tablist"],
+    [role="treeitem"],
+    [role="option"],
+    [data-slot="merak-sidebar"],
+    [data-slot="merak-node-tree"],
+    [data-slot="merak-stale-conflict-banner"],
+    .merak-nav-drawer-bar
+  ),
+  [data-slot="merak-workbench-shell"] > div > header {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  :where(input, textarea, [contenteditable="true"], [data-merak-selectable="true"]) {
+    user-select: text;
+    -webkit-user-select: text;
+  }
 }

@@ -1,5 +1,7 @@
 import type {
+  AddSpaceMemberInput,
   AdminSettingsDto,
+  AssignableSpaceMemberRole,
   BackupOverviewDto,
   BackupSnapshotDto,
   BackupTrigger,
@@ -9,6 +11,7 @@ import type {
   CreateMcpTokenInput,
   CreateNodeInput,
   CreateSpaceInput,
+  CreateSpaceInviteCodeInput,
   InviteCodeDto,
   McpPermission,
   McpTokenDto,
@@ -24,23 +27,25 @@ import type {
   NodeType,
   PatchDocInput,
   PublicAuthConfigDto,
+  RedeemInviteCodeResult,
   RegistrationMode,
   ReplyCommentInput,
   SearchResultDto,
   SpaceDto,
+  SpaceMemberDto,
   SpaceVisibility,
   TextEditOp,
   UpdateCommentMessageInput,
   UpdateCommentThreadInput,
   UpdateNodeInput,
   UpdateSpaceInput,
+  UpdateSpaceMemberInput,
+  UserSearchResultDto,
   WsServerEvent,
 } from "@merak/shared";
 
 export interface AuthContext {
   userId: string;
-  orgId: string;
-  role: string;
   isAdmin: boolean;
   userName?: string;
   userEmail?: string;
@@ -61,6 +66,20 @@ export interface SpaceService {
   createSpace(ctx: AuthContext, input: CreateSpaceInput): Promise<SpaceDto>;
   updateSpace(ctx: AuthContext, spaceId: string, input: UpdateSpaceInput): Promise<SpaceDto>;
   deleteSpace(ctx: AuthContext, spaceId: string): Promise<void>;
+  listMembers(ctx: AuthContext, spaceId: string): Promise<SpaceMemberDto[]>;
+  addMember(
+    ctx: AuthContext,
+    spaceId: string,
+    input: AddSpaceMemberInput,
+  ): Promise<SpaceMemberDto>;
+  updateMemberRole(
+    ctx: AuthContext,
+    spaceId: string,
+    targetUserId: string,
+    input: UpdateSpaceMemberInput,
+  ): Promise<SpaceMemberDto>;
+  removeMember(ctx: AuthContext, spaceId: string, targetUserId: string): Promise<void>;
+  searchUsers(ctx: AuthContext, query: string): Promise<UserSearchResultDto[]>;
 }
 
 export interface ApplyTextEditsInput {
@@ -152,7 +171,6 @@ export interface SearchService {
   indexNode(node: {
     id: string;
     spaceId: string;
-    orgId: string;
     type: string;
     title: string;
     content: string;
@@ -214,8 +232,8 @@ export interface CommentService {
 
 export interface ReservedInviteGrant {
   inviteId: string;
-  grantOrgId: string | null;
-  grantRole: "member" | "admin";
+  grantSpaceId: string | null;
+  grantRole: AssignableSpaceMemberRole;
 }
 
 export interface AdminService {
@@ -231,6 +249,18 @@ export interface AdminService {
     input: CreateInviteCodeInput,
   ): Promise<InviteCodeDto>;
   deleteInviteCode(ctx: AuthContext, inviteId: string): Promise<void>;
+  listSpaceInviteCodes(ctx: AuthContext, spaceId: string): Promise<InviteCodeDto[]>;
+  createSpaceInviteCode(
+    ctx: AuthContext,
+    spaceId: string,
+    input: CreateSpaceInviteCodeInput,
+  ): Promise<InviteCodeDto>;
+  deleteSpaceInviteCode(
+    ctx: AuthContext,
+    spaceId: string,
+    inviteId: string,
+  ): Promise<void>;
+  redeemInviteCode(ctx: AuthContext, rawCode: string): Promise<RedeemInviteCodeResult>;
   reserveInviteCode(rawCode: string): Promise<ReservedInviteGrant | null>;
   releaseInviteCode(inviteId: string): Promise<void>;
 }
@@ -249,7 +279,8 @@ export interface BackupService {
 }
 
 export interface RealtimeBroadcaster {
-  publish(event: WsServerEvent): void;
+  publish(event: WsServerEvent, opts?: { targetUserIds?: string[] }): void;
+  revokeSpaceSubscription?(userId: string, spaceId: string): void;
 }
 
 export interface AppServices {
