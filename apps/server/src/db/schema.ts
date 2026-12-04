@@ -25,3 +25,5 @@ export const mediaRefs = activeSchema.mediaRefs;
 export const mcpTokens = activeSchema.mcpTokens;
 export const commentThreads = activeSchema.commentThreads;
 export const commentMessages = activeSchema.commentMessages;
+export const nodeYjsSnapshots = activeSchema.nodeYjsSnapshots;
+export const nodeYjsUpdates = activeSchema.nodeYjsUpdates;

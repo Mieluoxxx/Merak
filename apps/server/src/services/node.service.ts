@@ -19,7 +19,7 @@ import {
   TextEditError,
   type UpdateNodeInput,
 } from "@merak/shared";
-import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { MerakDb } from "../auth/index.js";
 import {
@@ -30,6 +30,7 @@ import {
   requireWritePermission,
 } from "../auth/middleware.js";
 import type { SpaceMemberRole } from "@merak/shared";
+import type { CollabService } from "../collab/index.js";
 import * as schema from "../db/schema.js";
 import {
   BadRequestError,
@@ -213,11 +214,206 @@ export interface NodeServiceDeps {
   search: SearchService;
   media: MediaService;
   realtime: RealtimeBroadcaster;
+  collab?: CollabService;
   onDocUpdated?: (nodeId: string, content: string) => Promise<void>;
 }
 
 export function createNodeService(deps: NodeServiceDeps): NodeService {
-  const { db, search, media, realtime, onDocUpdated } = deps;
+  const { db, search, media, realtime, collab, onDocUpdated } = deps;
+
+  async function runSerializedDocWrite<T>(
+    nodeId: string,
+    nodeType: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (collab && nodeType === "doc") {
+      return collab.withNodeWriteLock(nodeId, fn);
+    }
+    return fn();
+  }
+
+  async function commitExternalNodeUpdate(
+    node: NodeRow,
+    setValues: Record<string, unknown>,
+    whereClause: ReturnType<typeof and>,
+  ): Promise<NodeRow> {
+    if (collab && node.type === "doc") {
+      const committed = await collab.commitExternalDocOverride<NodeRow>({
+        nodeId: node.id,
+        expectedGeneration: node.collabGeneration,
+        expectedProjectedSeq: node.collabProjectedSeq,
+        executePg: async (tx) => {
+          const rows = await tx
+            .update(schema.nodes)
+            .set(setValues)
+            .where(whereClause)
+            .returning();
+          return rows[0];
+        },
+        executeSqlite: (tx) =>
+          tx.update(schema.nodes).set(setValues).where(whereClause).returning().get(),
+      });
+      if (!committed.ok) {
+        throw new ConflictError(
+          committed.reason === "CONCURRENT_COLLAB_EDIT"
+            ? "Document received newer live edits; refresh and retry"
+            : "Concurrent update conflict",
+        );
+      }
+      return committed.row;
+    }
+
+    const updatedRows = await db
+      .update(schema.nodes)
+      .set(setValues)
+      .where(whereClause)
+      .returning();
+    const updated = updatedRows[0];
+    if (!updated) {
+      throw new ConflictError("Concurrent update conflict");
+    }
+    return updated;
+  }
+
+  async function notifyExternalContentOverride(updated: NodeRow, ctx: AuthContext): Promise<void> {
+    if (ctx.actorType === "agent") {
+      realtime.pulseAgentPresence?.(updated.id, updated.spaceId, ctx);
+    }
+    // Only Markdown documents use CRDT state; non-doc editors rely on standard conflict banners to protect drafts.
+    if (updated.type !== "doc") {
+      return;
+    }
+    if (collab) {
+      // Only clear superseded generations so edits already written into the new generation are preserved.
+      await collab.clearNodeState(updated.id, updated.collabGeneration);
+    }
+    realtime.publish({
+      type: "collab.sync.reset",
+      spaceId: updated.spaceId,
+      nodeId: updated.id,
+      version: updated.version,
+      collabGeneration: updated.collabGeneration,
+      actorId: ctx.userId,
+      actorType: ctx.actorType,
+      actorLabel: ctx.tokenName,
+    });
+  }
+
+  /**
+   * Materializes committed Yjs edits into nodes.content when the originating browser disconnected
+   * before sending its Markdown projection, so REST reads and MCP edits never observe stale text.
+   */
+  async function syncUnprojectedCollabContent(node: NodeRow): Promise<NodeRow> {
+    if (!collab || node.type !== "doc") {
+      return node;
+    }
+
+    const unprojected = await collab.getUnprojectedMarkdown(
+      node.id,
+      node.collabGeneration,
+      node.collabProjectedSeq,
+    );
+    if (!unprojected) {
+      return node;
+    }
+
+    if (unprojected.markdown === node.content) {
+      const advanced = await db
+        .update(schema.nodes)
+        .set({ collabProjectedSeq: unprojected.latestSeq })
+        .where(
+          and(
+            eq(schema.nodes.id, node.id),
+            eq(schema.nodes.collabGeneration, node.collabGeneration),
+            lt(schema.nodes.collabProjectedSeq, unprojected.latestSeq),
+            isNull(schema.nodes.deletedAt),
+          ),
+        )
+        .returning();
+      return advanced[0] ?? node;
+    }
+
+    await ensureBaselineRevision(node);
+    const now = new Date().toISOString();
+    const authorId = unprojected.updatedBy ?? node.updatedBy ?? node.createdBy;
+
+    const syncedRows = await db
+      .update(schema.nodes)
+      .set({
+        content: unprojected.markdown,
+        version: sql`${schema.nodes.version} + 1`,
+        collabProjectedSeq: unprojected.latestSeq,
+        updatedBy: authorId,
+        updatedAt: now,
+        updatedActorType: "human",
+        updatedTokenName: null,
+      })
+      .where(
+        and(
+          eq(schema.nodes.id, node.id),
+          eq(schema.nodes.type, "doc"),
+          eq(schema.nodes.collabGeneration, node.collabGeneration),
+          lt(schema.nodes.collabProjectedSeq, unprojected.latestSeq),
+          isNull(schema.nodes.deletedAt),
+        ),
+      )
+      .returning();
+
+    const synced = syncedRows[0];
+    if (!synced) {
+      const freshRows = await db
+        .select()
+        .from(schema.nodes)
+        .where(and(eq(schema.nodes.id, node.id), isNull(schema.nodes.deletedAt)))
+        .limit(1);
+      return freshRows[0] ?? node;
+    }
+
+    await recordRevision(
+      synced,
+      { actorType: "human", userId: authorId },
+      "update",
+      { coalesce: true },
+    );
+    await search.indexNode({
+      id: synced.id,
+      spaceId: synced.spaceId,
+      type: synced.type,
+      title: synced.title,
+      content: synced.content,
+      properties: parseProperties(synced.propertiesJson),
+    });
+    await media.syncRefsForNode(synced.id, synced.content);
+    if (onDocUpdated) {
+      await onDocUpdated(synced.id, synced.content);
+    }
+
+    realtime.publish({
+      type: "node.updated",
+      spaceId: synced.spaceId,
+      nodeId: synced.id,
+      version: synced.version,
+      actorId: authorId,
+      actorType: "human",
+      source: "collab",
+    });
+
+    return synced;
+  }
+
+  if (collab) {
+    collab.setOnNodeCompacted(async (nodeId) => {
+      const rows = await db
+        .select()
+        .from(schema.nodes)
+        .where(and(eq(schema.nodes.id, nodeId), isNull(schema.nodes.deletedAt)))
+        .limit(1);
+      const row = rows[0];
+      if (row && row.type === "doc") {
+        await syncUnprojectedCollabContent(row);
+      }
+    });
+  }
 
   async function storeRevisionBlob(content: string) {
     const encoded = encodeRevisionBlob(content);
@@ -496,11 +692,12 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     ): Promise<NodeDetailDto | null> {
       const record = await findAccessibleNode(ctx, nodeId, { minRole: "viewer" });
       if (!record) return null;
+      const node = await syncUnprojectedCollabContent(record.node);
       const [childrenExist, userNames] = await Promise.all([
         hasActiveChildren(nodeId),
-        resolveUserNames([record.node.createdBy, record.node.updatedBy]),
+        resolveUserNames([node.createdBy, node.updatedBy]),
       ]);
-      return toNodeDetailDto(record.node, childrenExist, userNames);
+      return toNodeDetailDto(node, childrenExist, userNames);
     },
 
     async createNode(
@@ -568,6 +765,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         sortOrder,
         content,
         version: 1,
+        collabGeneration: 1,
+        collabProjectedSeq: 0,
         isLocked: false,
         appearanceJson: JSON.stringify(appearance),
         propertiesJson: JSON.stringify(properties),
@@ -618,7 +817,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         throw new NotFoundError("Node not found");
       }
 
-      const { node } = record;
+      let { node } = record;
       if (ctx.actorType === "agent" && input.isLocked !== undefined) {
         throw new ForbiddenError(
           "Only workspace members can lock or unlock a node",
@@ -643,80 +842,245 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         }
       }
 
-      if (
-        hasStrictEdit &&
-        input.expectedVersion !== undefined &&
-        node.version !== input.expectedVersion
-      ) {
-        throw new ConflictError(
-          `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
-          {
-            expectedVersion: input.expectedVersion,
-            currentVersion: node.version,
-            updatedBy: node.updatedBy,
-            updatedAt: node.updatedAt,
-          },
-        );
-      }
+      const hasMetadataEdit =
+        input.title !== undefined ||
+        input.icon !== undefined ||
+        input.isLocked !== undefined ||
+        input.appearance !== undefined ||
+        input.properties !== undefined ||
+        hasPropertiesPatch;
 
-      if (hasContentEdit) {
+      // CRDT projections are strictly content-only human writes for Markdown docs, fenced by collabGeneration & collabSeq.
+      const isCollabProjection =
+        input.collabSync === true &&
+        ctx.actorType === "human" &&
+        node.type === "doc" &&
+        input.content !== undefined &&
+        !hasMetadataEdit;
+
+      if (isCollabProjection) {
+        const targetGen = input.collabGeneration ?? node.collabGeneration;
+        if (targetGen !== node.collabGeneration) {
+          throw new ConflictError(
+            `Stale collaboration generation: expected ${targetGen}, current ${node.collabGeneration}`,
+            {
+              expectedGeneration: targetGen,
+              currentGeneration: node.collabGeneration,
+            },
+          );
+        }
+
+        let incomingSeq = input.collabSeq ?? 0;
+        if (collab) {
+          const maxCommittedSeq = await collab.getLatestCommittedSeq(node.id, targetGen);
+          if (maxCommittedSeq > 0 && incomingSeq > maxCommittedSeq) {
+            incomingSeq = maxCommittedSeq;
+          }
+        }
+        // Only accept strictly newer acknowledged Yjs sequences so offline/stale saves never overwrite projected Markdown.
+        if (incomingSeq <= node.collabProjectedSeq) {
+          const [childrenExist, userNames] = await Promise.all([
+            hasActiveChildren(node.id),
+            resolveUserNames([node.createdBy, node.updatedBy]),
+          ]);
+          return toNodeDetailDto(node, childrenExist, userNames);
+        }
+
         await ensureBaselineRevision(node);
-      }
+        const now = new Date().toISOString();
 
-      const nextTitle = input.title ?? node.title;
-      const nextIcon = input.icon !== undefined ? input.icon : node.icon;
-      const nextContent = input.content !== undefined ? input.content : node.content;
-      const nextIsLocked = input.isLocked !== undefined ? input.isLocked : node.isLocked;
-      const nextAppearance =
-        input.appearance !== undefined
-          ? { ...parseAppearance(node.appearanceJson), ...input.appearance }
-          : parseAppearance(node.appearanceJson);
-
-      let nextProperties = parseProperties(node.propertiesJson);
-      if (input.properties !== undefined) {
-        nextProperties = input.properties;
-      }
-      if (hasPropertiesPatch) {
-        nextProperties = applyPropertiesPatch(nextProperties, input.propertiesPatch!);
-      }
-
-      const nextVersion = hasStrictEdit ? node.version + 1 : node.version;
-      const now = new Date().toISOString();
-
-      const whereClause = hasStrictEdit
-        ? and(
-            eq(schema.nodes.id, nodeId),
-            eq(schema.nodes.version, node.version),
-            isNull(schema.nodes.deletedAt),
+        const projectedRows = await db
+          .update(schema.nodes)
+          .set({
+            content: input.content!,
+            version: sql`${schema.nodes.version} + 1`,
+            collabProjectedSeq: incomingSeq,
+            updatedBy: ctx.userId,
+            updatedAt: now,
+            updatedActorType: ctx.actorType,
+            updatedTokenName: ctx.tokenName ?? null,
+          })
+          .where(
+            and(
+              eq(schema.nodes.id, nodeId),
+              eq(schema.nodes.type, "doc"),
+              eq(schema.nodes.isLocked, false),
+              eq(schema.nodes.collabGeneration, targetGen),
+              lt(schema.nodes.collabProjectedSeq, incomingSeq),
+              isNull(schema.nodes.deletedAt),
+            ),
           )
-        : and(eq(schema.nodes.id, nodeId), isNull(schema.nodes.deletedAt));
+          .returning();
 
-      const updatedRows = await db
-        .update(schema.nodes)
-        .set({
-          title: nextTitle,
-          icon: nextIcon,
-          content: nextContent,
-          isLocked: nextIsLocked,
-          appearanceJson: JSON.stringify(nextAppearance),
-          propertiesJson: JSON.stringify(nextProperties),
-          version: nextVersion,
-          ...(hasSemanticEdit
-            ? {
-                updatedBy: ctx.userId,
-                updatedAt: now,
-                updatedActorType: ctx.actorType,
-                updatedTokenName: ctx.tokenName ?? null,
-              }
-            : {}),
-        })
-        .where(whereClause)
-        .returning();
+        const projected = projectedRows[0];
+        if (!projected) {
+          // Either locked, generation reset, or superseded by an equal/higher collabSeq projection concurrently.
+          const latestRows = await db
+            .select()
+            .from(schema.nodes)
+            .where(and(eq(schema.nodes.id, nodeId), isNull(schema.nodes.deletedAt)))
+            .limit(1);
+          const latest = latestRows[0];
+          if (
+            latest &&
+            !latest.isLocked &&
+            latest.collabGeneration === targetGen &&
+            latest.collabProjectedSeq >= incomingSeq
+          ) {
+            const [childrenExist, userNames] = await Promise.all([
+              hasActiveChildren(latest.id),
+              resolveUserNames([latest.createdBy, latest.updatedBy]),
+            ]);
+            return toNodeDetailDto(latest, childrenExist, userNames);
+          }
+          throw new ConflictError("Stale collaboration projection");
+        }
 
-      const updated = updatedRows[0];
-      if (!updated) {
-        throw new ConflictError("Concurrent update conflict");
+        await recordRevision(projected, ctx, "update", { coalesce: true });
+        await search.indexNode({
+          id: projected.id,
+          spaceId: projected.spaceId,
+          type: projected.type,
+          title: projected.title,
+          content: projected.content,
+          properties: parseProperties(projected.propertiesJson),
+        });
+        await media.syncRefsForNode(projected.id, projected.content);
+        if (onDocUpdated) {
+          await onDocUpdated(projected.id, projected.content);
+        }
+
+        realtime.publish({
+          type: "node.updated",
+          spaceId: projected.spaceId,
+          nodeId: projected.id,
+          version: projected.version,
+          actorId: ctx.userId,
+          actorType: ctx.actorType,
+          actorLabel: ctx.tokenName,
+          source: "collab",
+        });
+
+        const [childrenExist, userNames] = await Promise.all([
+          hasActiveChildren(projected.id),
+          resolveUserNames([projected.createdBy, projected.updatedBy]),
+        ]);
+        return toNodeDetailDto(projected, childrenExist, userNames);
       }
+
+      const isExternalDocContentOverride =
+        input.content !== undefined && !isCollabProjection && node.type === "doc";
+
+      const { updated, nextProperties } = await runSerializedDocWrite(
+        nodeId,
+        isExternalDocContentOverride ? "doc" : "other",
+        async () => {
+          if (isExternalDocContentOverride) {
+            const freshRecord = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+            if (!freshRecord) {
+              throw new NotFoundError("Node not found");
+            }
+            node = await syncUnprojectedCollabContent(freshRecord.node);
+            if (node.isLocked) {
+              if (ctx.actorType === "agent") {
+                assertNodeUnlocked(ctx, node);
+              } else if (input.isLocked !== false && hasSemanticEdit) {
+                assertNodeUnlocked(ctx, node);
+              }
+            }
+          }
+
+          if (
+            hasStrictEdit &&
+            input.expectedVersion !== undefined &&
+            node.version !== input.expectedVersion
+          ) {
+            throw new ConflictError(
+              `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
+              {
+                expectedVersion: input.expectedVersion,
+                currentVersion: node.version,
+                updatedBy: node.updatedBy,
+                updatedAt: node.updatedAt,
+              },
+            );
+          }
+
+          if (hasContentEdit) {
+            await ensureBaselineRevision(node);
+          }
+
+          const nextTitle = input.title ?? node.title;
+          const nextIcon = input.icon !== undefined ? input.icon : node.icon;
+          const nextContent = input.content !== undefined ? input.content : node.content;
+          const nextIsLocked = input.isLocked !== undefined ? input.isLocked : node.isLocked;
+          const nextAppearance =
+            input.appearance !== undefined
+              ? { ...parseAppearance(node.appearanceJson), ...input.appearance }
+              : parseAppearance(node.appearanceJson);
+
+          let computedProperties = parseProperties(node.propertiesJson);
+          if (input.properties !== undefined) {
+            computedProperties = input.properties;
+          }
+          if (hasPropertiesPatch) {
+            computedProperties = applyPropertiesPatch(computedProperties, input.propertiesPatch!);
+          }
+
+          const nextVersion = hasStrictEdit ? node.version + 1 : node.version;
+          const bumpsCollabGeneration = node.type === "doc" && input.content !== undefined;
+          const now = new Date().toISOString();
+
+          const whereClause = hasStrictEdit
+            ? and(
+                eq(schema.nodes.id, nodeId),
+                eq(schema.nodes.version, node.version),
+                isNull(schema.nodes.deletedAt),
+              )
+            : and(eq(schema.nodes.id, nodeId), isNull(schema.nodes.deletedAt));
+
+          const setValues = {
+            title: nextTitle,
+            icon: nextIcon,
+            content: nextContent,
+            isLocked: nextIsLocked,
+            appearanceJson: JSON.stringify(nextAppearance),
+            propertiesJson: JSON.stringify(computedProperties),
+            version: nextVersion,
+            ...(bumpsCollabGeneration
+              ? {
+                  collabGeneration: node.collabGeneration + 1,
+                  collabProjectedSeq: 0,
+                }
+              : {}),
+            ...(hasSemanticEdit
+              ? {
+                  updatedBy: ctx.userId,
+                  updatedAt: now,
+                  updatedActorType: ctx.actorType,
+                  updatedTokenName: ctx.tokenName ?? null,
+                }
+              : {}),
+          };
+
+          const committed = isExternalDocContentOverride
+            ? await commitExternalNodeUpdate(node, setValues, whereClause)
+            : await (async () => {
+                const updatedRows = await db
+                  .update(schema.nodes)
+                  .set(setValues)
+                  .where(whereClause)
+                  .returning();
+                const row = updatedRows[0];
+                if (!row) {
+                  throw new ConflictError("Concurrent update conflict");
+                }
+                return row;
+              })();
+
+          return { updated: committed, nextProperties: computedProperties };
+        },
+      );
 
       if (hasContentEdit) {
         await recordRevision(updated, ctx, "update", { coalesce: true });
@@ -738,6 +1102,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         if (updated.type === "doc" && onDocUpdated) {
           await onDocUpdated(updated.id, updated.content);
         }
+        await notifyExternalContentOverride(updated, ctx);
       }
 
       realtime.publish({
@@ -748,6 +1113,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorId: ctx.userId,
         actorType: ctx.actorType,
         actorLabel: ctx.tokenName,
+        source: ctx.actorType === "agent" ? "mcp" : "api",
       });
 
       const [childrenExist, userNames] = await Promise.all([
@@ -762,77 +1128,82 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       input: PatchDocInput,
     ): Promise<NodeDetailDto> {
-      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
-      if (!record) {
+      const initialRecord = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+      if (!initialRecord) {
         throw new NotFoundError("Node not found");
       }
 
-      const { node } = record;
-      assertNodeUnlocked(ctx, node);
-      if (
-        input.expectedVersion !== undefined &&
-        node.version !== input.expectedVersion
-      ) {
-        throw new ConflictError(
-          `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
+      const updated = await runSerializedDocWrite(nodeId, initialRecord.node.type, async () => {
+        const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+        if (!record) {
+          throw new NotFoundError("Node not found");
+        }
+        const node = await syncUnprojectedCollabContent(record.node);
+        assertNodeUnlocked(ctx, node);
+        if (
+          input.expectedVersion !== undefined &&
+          node.version !== input.expectedVersion
+        ) {
+          throw new ConflictError(
+            `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
+            {
+              expectedVersion: input.expectedVersion,
+              currentVersion: node.version,
+              updatedBy: node.updatedBy,
+              updatedAt: node.updatedAt,
+            },
+          );
+        }
+
+        const occurrences = countOccurrences(node.content, input.oldText);
+        if (occurrences === 0) {
+          throw new UnprocessableEntityError("Target text not found in document");
+        }
+        if (occurrences > 1 && !input.replaceAll) {
+          throw new UnprocessableEntityError(
+            `Target text matched ${occurrences} times; set replaceAll: true or provide more context`,
+          );
+        }
+
+        await ensureBaselineRevision(node);
+
+        let nextContent: string;
+        if (input.replaceAll) {
+          nextContent = node.content.split(input.oldText).join(input.newText);
+        } else {
+          const idx = node.content.indexOf(input.oldText);
+          nextContent =
+            node.content.slice(0, idx) +
+            input.newText +
+            node.content.slice(idx + input.oldText.length);
+        }
+
+        const nextVersion = node.version + 1;
+        const now = new Date().toISOString();
+
+        return commitExternalNodeUpdate(
+          node,
           {
-            expectedVersion: input.expectedVersion,
-            currentVersion: node.version,
-            updatedBy: node.updatedBy,
-            updatedAt: node.updatedAt,
+            content: nextContent,
+            version: nextVersion,
+            ...(node.type === "doc"
+              ? {
+                  collabGeneration: node.collabGeneration + 1,
+                  collabProjectedSeq: 0,
+                }
+              : {}),
+            updatedBy: ctx.userId,
+            updatedAt: now,
+            updatedActorType: ctx.actorType,
+            updatedTokenName: ctx.tokenName ?? null,
           },
-        );
-      }
-
-      const occurrences = countOccurrences(node.content, input.oldText);
-      if (occurrences === 0) {
-        throw new UnprocessableEntityError("Target text not found in document");
-      }
-      if (occurrences > 1 && !input.replaceAll) {
-        throw new UnprocessableEntityError(
-          `Target text matched ${occurrences} times; set replaceAll: true or provide more context`,
-        );
-      }
-
-      await ensureBaselineRevision(node);
-
-      let nextContent: string;
-      if (input.replaceAll) {
-        nextContent = node.content.split(input.oldText).join(input.newText);
-      } else {
-        const idx = node.content.indexOf(input.oldText);
-        nextContent =
-          node.content.slice(0, idx) +
-          input.newText +
-          node.content.slice(idx + input.oldText.length);
-      }
-
-      const nextVersion = node.version + 1;
-      const now = new Date().toISOString();
-
-      const updatedRows = await db
-        .update(schema.nodes)
-        .set({
-          content: nextContent,
-          version: nextVersion,
-          updatedBy: ctx.userId,
-          updatedAt: now,
-          updatedActorType: ctx.actorType,
-          updatedTokenName: ctx.tokenName ?? null,
-        })
-        .where(
           and(
             eq(schema.nodes.id, nodeId),
             eq(schema.nodes.version, node.version),
             isNull(schema.nodes.deletedAt),
           ),
-        )
-        .returning();
-
-      const updated = updatedRows[0];
-      if (!updated) {
-        throw new ConflictError("Concurrent update conflict");
-      }
+        );
+      });
 
       await recordRevision(updated, ctx, "patch");
 
@@ -849,6 +1220,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       if (updated.type === "doc" && onDocUpdated) {
         await onDocUpdated(updated.id, updated.content);
       }
+      await notifyExternalContentOverride(updated, ctx);
 
       realtime.publish({
         type: "node.updated",
@@ -858,6 +1230,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorId: ctx.userId,
         actorType: ctx.actorType,
         actorLabel: ctx.tokenName,
+        source: ctx.actorType === "agent" ? "mcp" : "api",
       });
 
       const [childrenExist, userNames] = await Promise.all([
@@ -872,81 +1245,86 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       input: ApplyTextEditsInput,
     ): Promise<NodeDetailDto> {
-      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
-      if (!record) {
+      const initialRecord = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+      if (!initialRecord) {
         throw new NotFoundError("Node not found");
       }
 
-      const { node } = record;
-      assertNodeUnlocked(ctx, node);
-      if (input.allowedTypes && !input.allowedTypes.includes(node.type)) {
-        throw new BadRequestError(
-          `Node "${nodeId}" has type "${node.type}", expected one of: ${input.allowedTypes.join(", ")}.`,
-        );
-      }
-
-      if (
-        input.expectedVersion !== undefined &&
-        node.version !== input.expectedVersion
-      ) {
-        throw new ConflictError(
-          `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
-          {
-            expectedVersion: input.expectedVersion,
-            currentVersion: node.version,
-            updatedBy: node.updatedBy,
-            updatedAt: node.updatedAt,
-          },
-        );
-      }
-
-      let nextContent = node.content;
-      if (input.edits.length > 0) {
-        try {
-          nextContent = applySharedTextEdits(node.content, input.edits).content;
-        } catch (err) {
-          if (err instanceof TextEditError) {
-            throw new UnprocessableEntityError(err.message, {
-              editCode: err.code,
-              ...err.details,
-            });
-          }
-          throw err;
+      const updated = await runSerializedDocWrite(nodeId, initialRecord.node.type, async () => {
+        const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+        if (!record) {
+          throw new NotFoundError("Node not found");
         }
-      }
+        const node = await syncUnprojectedCollabContent(record.node);
+        assertNodeUnlocked(ctx, node);
+        if (input.allowedTypes && !input.allowedTypes.includes(node.type)) {
+          throw new BadRequestError(
+            `Node "${nodeId}" has type "${node.type}", expected one of: ${input.allowedTypes.join(", ")}.`,
+          );
+        }
 
-      await ensureBaselineRevision(node);
+        if (
+          input.expectedVersion !== undefined &&
+          node.version !== input.expectedVersion
+        ) {
+          throw new ConflictError(
+            `Version conflict: expected ${input.expectedVersion}, current ${node.version}`,
+            {
+              expectedVersion: input.expectedVersion,
+              currentVersion: node.version,
+              updatedBy: node.updatedBy,
+              updatedAt: node.updatedAt,
+            },
+          );
+        }
 
-      const nextTitle = input.title ?? node.title;
-      const nextIcon = input.icon !== undefined ? input.icon : node.icon;
-      const nextVersion = node.version + 1;
-      const now = new Date().toISOString();
+        let nextContent = node.content;
+        if (input.edits.length > 0) {
+          try {
+            nextContent = applySharedTextEdits(node.content, input.edits).content;
+          } catch (err) {
+            if (err instanceof TextEditError) {
+              throw new UnprocessableEntityError(err.message, {
+                editCode: err.code,
+                ...err.details,
+              });
+            }
+            throw err;
+          }
+        }
 
-      const updatedRows = await db
-        .update(schema.nodes)
-        .set({
-          title: nextTitle,
-          icon: nextIcon,
-          content: nextContent,
-          version: nextVersion,
-          updatedBy: ctx.userId,
-          updatedAt: now,
-          updatedActorType: ctx.actorType,
-          updatedTokenName: ctx.tokenName ?? null,
-        })
-        .where(
+        await ensureBaselineRevision(node);
+
+        const nextTitle = input.title ?? node.title;
+        const nextIcon = input.icon !== undefined ? input.icon : node.icon;
+        const nextVersion = node.version + 1;
+        const now = new Date().toISOString();
+
+        return commitExternalNodeUpdate(
+          node,
+          {
+            title: nextTitle,
+            icon: nextIcon,
+            content: nextContent,
+            version: nextVersion,
+            ...(node.type === "doc"
+              ? {
+                  collabGeneration: node.collabGeneration + 1,
+                  collabProjectedSeq: 0,
+                }
+              : {}),
+            updatedBy: ctx.userId,
+            updatedAt: now,
+            updatedActorType: ctx.actorType,
+            updatedTokenName: ctx.tokenName ?? null,
+          },
           and(
             eq(schema.nodes.id, nodeId),
             eq(schema.nodes.version, node.version),
             isNull(schema.nodes.deletedAt),
           ),
-        )
-        .returning();
-
-      const updated = updatedRows[0];
-      if (!updated) {
-        throw new ConflictError("Concurrent update conflict");
-      }
+        );
+      });
 
       await recordRevision(updated, ctx, input.summary ?? `batch edit (${input.edits.length} ops)`);
 
@@ -963,6 +1341,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       if (updated.type === "doc" && onDocUpdated) {
         await onDocUpdated(updated.id, updated.content);
       }
+      await notifyExternalContentOverride(updated, ctx);
 
       realtime.publish({
         type: "node.updated",
@@ -972,6 +1351,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorId: ctx.userId,
         actorType: ctx.actorType,
         actorLabel: ctx.tokenName,
+        source: ctx.actorType === "agent" ? "mcp" : "api",
       });
 
       const [childrenExist, userNames] = await Promise.all([
@@ -1381,47 +1761,52 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       nodeId: string,
       revisionIdOrVersion: string | number,
     ): Promise<NodeDetailDto> {
-      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
-      if (!record) {
+      const initialRecord = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+      if (!initialRecord) {
         throw new NotFoundError("Node not found");
       }
-
-      const { node } = record;
-      assertNodeUnlocked(ctx, node);
 
       const target = await this.getRevision(ctx, nodeId, revisionIdOrVersion);
       if (!target) {
         throw new NotFoundError("Revision not found");
       }
 
-      await ensureBaselineRevision(node);
+      const updated = await runSerializedDocWrite(nodeId, initialRecord.node.type, async () => {
+        const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+        if (!record) {
+          throw new NotFoundError("Node not found");
+        }
+        const node = await syncUnprojectedCollabContent(record.node);
+        assertNodeUnlocked(ctx, node);
 
-      const nextVersion = node.version + 1;
-      const now = new Date().toISOString();
-      const updatedRows = await db
-        .update(schema.nodes)
-        .set({
-          title: target.title,
-          content: target.content,
-          version: nextVersion,
-          updatedBy: ctx.userId,
-          updatedAt: now,
-          updatedActorType: ctx.actorType,
-          updatedTokenName: ctx.tokenName ?? null,
-        })
-        .where(
+        await ensureBaselineRevision(node);
+
+        const nextVersion = node.version + 1;
+        const now = new Date().toISOString();
+        return commitExternalNodeUpdate(
+          node,
+          {
+            title: target.title,
+            content: target.content,
+            version: nextVersion,
+            ...(node.type === "doc"
+              ? {
+                  collabGeneration: node.collabGeneration + 1,
+                  collabProjectedSeq: 0,
+                }
+              : {}),
+            updatedBy: ctx.userId,
+            updatedAt: now,
+            updatedActorType: ctx.actorType,
+            updatedTokenName: ctx.tokenName ?? null,
+          },
           and(
             eq(schema.nodes.id, nodeId),
             eq(schema.nodes.version, node.version),
             isNull(schema.nodes.deletedAt),
           ),
-        )
-        .returning();
-
-      const updated = updatedRows[0];
-      if (!updated) {
-        throw new ConflictError("Concurrent update conflict");
-      }
+        );
+      });
 
       await recordRevision(updated, ctx, `restored from v${target.version}`);
 
@@ -1438,6 +1823,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       if (updated.type === "doc" && onDocUpdated) {
         await onDocUpdated(updated.id, updated.content);
       }
+      await notifyExternalContentOverride(updated, ctx);
 
       realtime.publish({
         type: "node.updated",
@@ -1447,6 +1833,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         actorId: ctx.userId,
         actorType: ctx.actorType,
         actorLabel: ctx.tokenName,
+        source: ctx.actorType === "agent" ? "mcp" : "api",
       });
 
       const [childrenExist, userNames] = await Promise.all([

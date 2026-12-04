@@ -9,7 +9,7 @@ import { nanoid } from "nanoid";
 import type { MerakDb } from "../auth/index.js";
 import * as schema from "../db/schema.js";
 import { BadRequestError, ForbiddenError, NotFoundError } from "./errors.js";
-import type { AuthContext, McpTokenService } from "./types.js";
+import type { AuthContext, McpTokenService, RealtimeBroadcaster } from "./types.js";
 
 type McpTokenRow = typeof schema.mcpTokens.$inferSelect;
 
@@ -37,7 +37,10 @@ function toMcpTokenDto(row: McpTokenRow): McpTokenDto {
   };
 }
 
-export function createMcpTokenService(db: MerakDb): McpTokenService {
+export function createMcpTokenService(
+  db: MerakDb,
+  realtime?: RealtimeBroadcaster,
+): McpTokenService {
   return {
     async listTokens(ctx: AuthContext): Promise<McpTokenDto[]> {
       if (ctx.authType === "mcp-token") {
@@ -70,6 +73,9 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
               inArray(schema.mcpTokens.id, expiredIds),
             ),
           );
+        for (const expiredId of expiredIds) {
+          realtime?.revokeMcpToken?.(expiredId);
+        }
       }
 
       return activeRows.map(toMcpTokenDto);
@@ -153,6 +159,7 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
             eq(schema.mcpTokens.userId, ctx.userId),
           ),
         );
+      realtime?.revokeMcpToken?.(tokenId);
     },
 
     async verifyRawToken(rawToken: string): Promise<AuthContext | null> {
@@ -213,6 +220,7 @@ export function createMcpTokenService(db: MerakDb): McpTokenService {
         actorType: "agent",
         tokenId: row.id,
         tokenName: row.name,
+        tokenExpiresAt: row.expiresAt,
         tokenScopes: {
           spaceIds: parsedScopes.data.spaceIds,
           permission: parsedScopes.data.permission,

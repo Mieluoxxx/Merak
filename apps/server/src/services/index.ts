@@ -7,6 +7,7 @@ import {
   pgPool as defaultPgPool,
   sqlite as defaultSqlite,
 } from "../db/client.js";
+import { createCollabService } from "../collab/index.js";
 import { env, type DbProvider } from "../env.js";
 import { createConfiguredMediaStorage, type MediaStorage } from "../media/storage.js";
 import { WsBroadcaster } from "../ws/broadcaster.js";
@@ -47,11 +48,13 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
   const storage = deps?.storage ?? createConfiguredMediaStorage(deps?.mediaDir);
   const mediaDir = deps?.mediaDir ?? env.MEDIA_DIR;
 
+  const collab = createCollabService(dbInstance, { dialect });
+
   const broadcaster = deps?.realtime
     ? deps.realtime instanceof WsBroadcaster
       ? deps.realtime
       : undefined
-    : new WsBroadcaster(dbInstance);
+    : new WsBroadcaster(dbInstance, collab);
 
   const realtime: RealtimeBroadcaster = deps?.realtime ?? broadcaster!;
 
@@ -88,13 +91,15 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
     search,
     media,
     realtime,
+    collab,
     onDocUpdated: (nodeId, content) => comments.reanchorOpenThreads(nodeId, content),
   });
-  const mcpTokens = createMcpTokenService(dbInstance);
+  const mcpTokens = createMcpTokenService(dbInstance, realtime);
 
   return {
     admin,
     backups,
+    collab,
     spaces,
     nodes,
     comments,

@@ -9,6 +9,7 @@ import {
 } from "@blocknote/core";
 import { SyntaxHighlightingExtension } from "@blocknote/core/extensions";
 import { en as blockNoteEnLocale } from "@blocknote/core/locales";
+import { CollaborationExtension, type CollaborationUser } from "@blocknote/core/yjs";
 import {
   createReactBlockSpec,
   type DefaultReactSuggestionItem,
@@ -128,6 +129,8 @@ import {
   markNextInlineEquationAutoOpen,
 } from "./MerakEquation.js";
 import { createMerakCodeHighlighter } from "./codeHighlighter.js";
+import { getCollabColorForUser, MerakYjsProvider } from "../lib/collab-provider.js";
+import { useWorkspaceRealtimeContext } from "../lib/ws.js";
 import { MerakFilePanel } from "./MerakFilePanel.js";
 import { MerakSideMenu } from "./MerakSideMenu.js";
 import { parseCanvasContent } from "./canvasHelpers.js";
@@ -953,12 +956,146 @@ function parseMerakMarkdownToBlocks(
   return blocks.length > 0 ? blocks : [{ type: "paragraph" }];
 }
 
-export function MarkdownEditor({
+function renderMerakCollabCursor(user: CollaborationUser): HTMLElement {
+  const base = document.createElement("span");
+  base.classList.add("bn-collaboration-cursor__base");
+  base.setAttribute("data-active", "true");
+  if (typeof user.id === "string" && user.id) {
+    base.setAttribute("data-collab-user-id", user.id);
+  }
+
+  const caret = document.createElement("span");
+  caret.setAttribute("contenteditable", "false");
+  caret.classList.add("bn-collaboration-cursor__caret");
+  caret.style.backgroundColor = user.color;
+
+  const label = document.createElement("span");
+  label.classList.add("bn-collaboration-cursor__label");
+  label.style.backgroundColor = user.color;
+  label.textContent = user.name || "Collaborator";
+
+  caret.appendChild(label);
+  base.appendChild(document.createTextNode("\u2060"));
+  base.appendChild(caret);
+  base.appendChild(document.createTextNode("\u2060"));
+  return base;
+}
+
+interface MarkdownEditorInnerProps extends AssetEditorProps {
+  collabProvider: MerakYjsProvider | null;
+  collabUser: { id: string; name: string; color: string } | null;
+}
+
+export function MarkdownEditor(props: AssetEditorProps) {
+  const { wsClient, currentUser, requestNodeResync } = useWorkspaceRealtimeContext();
+  const [sessionNonce, setSessionNonce] = useState(0);
+  const [collabFallback, setCollabFallback] = useState(false);
+  const [collabSession, setCollabSession] = useState<{
+    key: string;
+    provider: MerakYjsProvider;
+    user: { id: string; name: string; color: string };
+  } | null>(null);
+
+  const readOnlyRef = useRef(Boolean(props.readOnly));
+  readOnlyRef.current = Boolean(props.readOnly);
+
+  const requestNodeResyncRef = useRef(requestNodeResync);
+  requestNodeResyncRef.current = requestNodeResync;
+
+  const currentUserId = currentUser?.id ?? null;
+  const currentUserName = currentUser?.name ?? null;
+  const collabUser = useMemo(() => {
+    if (!currentUserId || !currentUserName) return null;
+    return {
+      id: currentUserId,
+      name: currentUserName,
+      color: getCollabColorForUser(currentUserId),
+    };
+  }, [currentUserId, currentUserName]);
+
+  const collabEnabled = Boolean(wsClient && collabUser && !collabFallback);
+  const expectedKey = `${props.node.id}:${sessionNonce}`;
+
+  useEffect(() => {
+    setCollabFallback(false);
+  }, [props.node.id]);
+
+  useEffect(() => {
+    if (!wsClient || !collabUser || collabFallback) {
+      setCollabSession(null);
+      return;
+    }
+
+    const provider = new MerakYjsProvider({
+      wsClient,
+      nodeId: props.node.id,
+      user: collabUser,
+      readOnly: readOnlyRef.current,
+      onSeedConflict: () => {
+        setSessionNonce((n) => n + 1);
+      },
+      onGenerationReset: () => {
+        requestNodeResyncRef.current(props.node.id);
+      },
+      onCollabFallback: () => {
+        setCollabFallback(true);
+      },
+      onCollabError: (code, message) => {
+        if (code === "READ_ONLY" || code === "NODE_LOCKED" || code === "FORBIDDEN") {
+          toast.error(message);
+        }
+      },
+    });
+
+    setCollabSession({
+      key: `${props.node.id}:${sessionNonce}`,
+      provider,
+      user: collabUser,
+    });
+
+    return () => {
+      provider.destroy();
+      setCollabSession((prev) => (prev?.provider === provider ? null : prev));
+    };
+  }, [wsClient, props.node.id, collabUser, sessionNonce, collabFallback]);
+
+  useEffect(() => {
+    collabSession?.provider.setReadOnly(Boolean(props.readOnly));
+  }, [collabSession, props.readOnly]);
+
+  if (!collabEnabled) {
+    return (
+      <MarkdownEditorInner
+        key={props.node.id}
+        {...props}
+        collabProvider={null}
+        collabUser={null}
+      />
+    );
+  }
+
+  if (!collabSession || collabSession.key !== expectedKey) {
+    return <section {...stylex.props(styles.root)} />;
+  }
+
+  return (
+    <MarkdownEditorInner
+      key={collabSession.key}
+      {...props}
+      collabProvider={collabSession.provider}
+      collabUser={collabSession.user}
+    />
+  );
+}
+
+function MarkdownEditorInner({
   node,
   readOnly = false,
   theme,
   onChange,
   onSave,
+  onCollabProject,
+  onEditActivity,
   onTitleChange,
   onTitleCommit,
   onUpdateMeta,
@@ -967,7 +1104,9 @@ export function MarkdownEditor({
   onCreateChild,
   onOpenNode,
   resolveNode,
-}: AssetEditorProps) {
+  collabProvider,
+  collabUser,
+}: MarkdownEditorInnerProps) {
   const docAppearance = node.appearance ?? DEFAULT_NODE_APPEARANCE;
   const [activeHandleBlockId, setActiveHandleBlockId] = useState<string | null>(null);
   const [embedDialogOpen, setEmbedDialogOpen] = useState(false);
@@ -979,6 +1118,25 @@ export function MarkdownEditor({
 
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+
+  const onCollabProjectRef = useRef(onCollabProject);
+  onCollabProjectRef.current = onCollabProject;
+
+  const onEditActivityRef = useRef(onEditActivity);
+  onEditActivityRef.current = onEditActivity;
+
+  const nodeContentRef = useRef(node.content);
+  nodeContentRef.current = node.content;
+
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+
+  const [isCollabSynced, setIsCollabSynced] = useState(!collabProvider);
+  const [isCollabReady, setIsCollabReady] = useState(!collabProvider);
+  const isCollabReadyRef = useRef(!collabProvider);
+  isCollabReadyRef.current = isCollabReady;
+  const pendingLocalProjectionRef = useRef(false);
+  const effectiveReadOnly = readOnly || (Boolean(collabProvider) && !isCollabReady);
 
   const onUploadMediaRef = useRef(onUploadMedia);
   onUploadMediaRef.current = onUploadMedia;
@@ -1032,6 +1190,17 @@ export function MarkdownEditor({
     [],
   );
 
+  const collaborationExtension = useMemo(() => {
+    if (!collabProvider || !collabUser) return null;
+    return CollaborationExtension({
+      fragment: collabProvider.doc.getXmlFragment("document-store"),
+      provider: { awareness: collabProvider.awareness },
+      user: collabUser,
+      showCursorLabels: "always",
+      renderCursor: renderMerakCollabCursor,
+    });
+  }, [collabProvider, collabUser]);
+
   const editor = useCreateBlockNote(
     {
       schema: merakMarkdownSchema,
@@ -1040,13 +1209,15 @@ export function MarkdownEditor({
         ...blockNoteEnLocale,
         multi_column: multiColumnLocales.en,
       },
-      extensions: [syntaxHighlighting],
+      extensions: collaborationExtension
+        ? [syntaxHighlighting, collaborationExtension]
+        : [syntaxHighlighting],
       uploadFile: async (file: File) => {
         const media = await onUploadMediaRef.current(file);
         return formatMediaUrl(media);
       },
     },
-    [],
+    [collaborationExtension],
   );
 
   const syncTocHeadings = useCallback(() => {
@@ -1063,8 +1234,88 @@ export function MarkdownEditor({
     [editor],
   );
 
-  // Hydrate BlockNote blocks from clean Markdown on mount, when `node.id` changes, or when server/draft content updates externally.
+  const emitCommittedProjection = useCallback(
+    (collabGeneration: number, collabSeq: number) => {
+      if (readOnlyRef.current) return;
+      const nextMarkdown = serializeEditorToMerakMarkdown(editor);
+      if (nextMarkdown.includes("](blob:")) return;
+      lastEmittedMarkdownRef.current = nextMarkdown;
+      if (onCollabProjectRef.current) {
+        onCollabProjectRef.current(nextMarkdown, { collabGeneration, collabSeq });
+      } else {
+        onChangeRef.current(nextMarkdown);
+      }
+    },
+    [editor],
+  );
+
+  // In CRDT mode, connect the Yjs provider once the BlockNote editor is mounted so seed/remote sync has zero race conditions.
   useEffect(() => {
+    if (!collabProvider) {
+      setIsCollabSynced(true);
+      setIsCollabReady(true);
+      return;
+    }
+    setIsCollabSynced(collabProvider.synced);
+    setIsCollabReady(collabProvider.readyForEdit);
+    collabProvider.connect({
+      onSeedNeeded: ({ collabGeneration, contentVersion, seedContent, serverReadOnly }) => {
+        isHydratingRef.current = true;
+        const baselineMarkdown = seedContent ?? nodeContentRef.current;
+        const seedFn = () => {
+          const nextBlocks = parseMerakMarkdownToBlocks(editor, baselineMarkdown);
+          editor.replaceBlocks(editor.document, nextBlocks);
+          lastEmittedMarkdownRef.current = baselineMarkdown;
+        };
+        try {
+          if (readOnlyRef.current || serverReadOnly) {
+            collabProvider.runLocalHydration(seedFn);
+          } else {
+            collabProvider.runSeeding(seedFn, collabGeneration, contentVersion);
+          }
+          syncTocHeadings();
+        } finally {
+          queueMicrotask(() => {
+            isHydratingRef.current = false;
+          });
+        }
+      },
+      onReadyForEditChange: (ready) => {
+        setIsCollabReady(ready);
+      },
+      onSynced: (info) => {
+        setIsCollabSynced(true);
+        syncTocHeadings();
+        lastEmittedMarkdownRef.current = serializeEditorToMerakMarkdown(editor);
+        const writable = !readOnlyRef.current && !info.isLocked && info.role !== "viewer";
+        if (info.hadPendingOffline && writable) {
+          pendingLocalProjectionRef.current = true;
+        }
+        // Catch up any unprojected committed Yjs edits using BlockNote's canonical Markdown serializer.
+        if (writable && !info.needsSeed && info.latestSeq > info.projectedSeq) {
+          emitCommittedProjection(info.collabGeneration, info.latestSeq);
+        }
+      },
+      onCommittedSeq: ({ collabGeneration, seq }) => {
+        if (!pendingLocalProjectionRef.current) return;
+        pendingLocalProjectionRef.current = false;
+        emitCommittedProjection(collabGeneration, seq);
+      },
+      onRemoteUpdateApplied: ({ collabGeneration, seq }) => {
+        syncTocHeadings();
+        const mergedMarkdown = serializeEditorToMerakMarkdown(editor);
+        lastEmittedMarkdownRef.current = mergedMarkdown;
+        // Refresh any pending local projection with the newly merged CRDT state & higher seq so REST never regresses.
+        if (pendingLocalProjectionRef.current && !readOnlyRef.current) {
+          emitCommittedProjection(collabGeneration, seq);
+        }
+      },
+    });
+  }, [collabProvider, editor, emitCommittedProjection, syncTocHeadings]);
+
+  // Fallback hydration for standalone/offline non-CRDT rendering.
+  useEffect(() => {
+    if (collabProvider) return;
     if (
       hydratedNodeIdRef.current === node.id &&
       node.content === lastEmittedMarkdownRef.current
@@ -1084,10 +1335,14 @@ export function MarkdownEditor({
         isHydratingRef.current = false;
       });
     }
-  }, [editor, node.id, node.content, syncTocHeadings]);
+  }, [collabProvider, editor, node.id, node.content, syncTocHeadings]);
 
   const handleEditorChange = useCallback(() => {
-    if (isHydratingRef.current || readOnly) return;
+    if (isHydratingRef.current || collabProvider?.applyingRemote) {
+      syncTocHeadings();
+      return;
+    }
+    if (effectiveReadOnly) return;
 
     if (!isAutoConvertingMathRef.current) {
       const cursor = editor.getTextCursorPosition();
@@ -1158,16 +1413,82 @@ export function MarkdownEditor({
     // Never persist transient blob: preview URLs while an optimistic image upload is still in flight.
     if (!nextMarkdown.includes("](blob:") && nextMarkdown !== lastEmittedMarkdownRef.current) {
       lastEmittedMarkdownRef.current = nextMarkdown;
-      onChangeRef.current(nextMarkdown);
+      onEditActivityRef.current?.();
+      if (collabProvider) {
+        pendingLocalProjectionRef.current = true;
+        collabProvider.reportEditing();
+      } else {
+        onChangeRef.current(nextMarkdown);
+      }
     }
-  }, [editor, readOnly, syncTocHeadings]);
+  }, [collabProvider, editor, effectiveReadOnly, syncTocHeadings]);
 
   const insertAndUploadImageFiles = useCallback(
     async (files: readonly File[]) => {
-      if (readOnly || files.length === 0) return;
+      if (effectiveReadOnly || files.length === 0) return;
 
       const cursorBlock = editor.getTextCursorPosition()?.block ?? editor.document.at(-1);
       if (!cursorBlock) return;
+
+      // In CRDT mode, upload first so transient blob: URLs never enter shared Yjs state.
+      if (collabProvider) {
+        let anchorBlockId = cursorBlock.id;
+        let insertedAny = false;
+        for (let i = 0; i < files.length; i += 1) {
+          const file = files[i];
+          if (!file) continue;
+          try {
+            const media = await onUploadMediaRef.current(file);
+            const blockSpec: MerakPartialBlock = {
+              type: "image",
+              props: {
+                url: formatMediaUrl(media),
+                name: media.filename || file.name || "pasted-image.png",
+                caption: "",
+              },
+            };
+            const anchorBlock = editor.getBlock(anchorBlockId) ?? editor.document.at(-1);
+            if (!anchorBlock) continue;
+            let insertedId: string | undefined;
+            if (
+              i === 0 &&
+              anchorBlock.type === "paragraph" &&
+              extractBlockPlainText(anchorBlock).trim() === ""
+            ) {
+              editor.updateBlock(anchorBlock.id, blockSpec);
+              insertedId = anchorBlock.id;
+            } else {
+              const result = editor.insertBlocks([blockSpec], anchorBlock.id, "after");
+              insertedId = result[0]?.id;
+            }
+            if (insertedId) {
+              anchorBlockId = insertedId;
+              insertedAny = true;
+            }
+          } catch {
+            toast.error("Image upload failed");
+          }
+        }
+        if (insertedAny) {
+          const lastDocBlock = editor.document.at(-1);
+          if (lastDocBlock && lastDocBlock.id === anchorBlockId) {
+            const insertedTrailing = editor.insertBlocks(
+              [{ type: "paragraph" }],
+              anchorBlockId,
+              "after",
+            );
+            const trailingId = insertedTrailing[0]?.id;
+            if (trailingId) {
+              try {
+                editor.setTextCursorPosition(trailingId, "start");
+              } catch {
+                // Ignore focus restoration errors if unmounted during async paste.
+              }
+            }
+          }
+        }
+        return;
+      }
 
       const insertedEntries: { blockId: string; previewUrl: string; file: File }[] = [];
       let anchorBlockId = cursorBlock.id;
@@ -1255,7 +1576,7 @@ export function MarkdownEditor({
         }),
       );
     },
-    [editor, readOnly],
+    [collabProvider, editor, effectiveReadOnly],
   );
 
   // Intercept paste and drop in the native capture phase so ProseMirror's built-in file handler never inserts a duplicate block.
@@ -1388,13 +1709,41 @@ export function MarkdownEditor({
   );
 
   const handleSave = useCallback(async () => {
-    if (!onSaveRef.current || readOnly) return;
+    if (!onSaveRef.current || effectiveReadOnly) return;
+    if (collabProvider) {
+      if (!isCollabReadyRef.current || collabProvider.generation === null) {
+        return;
+      }
+      if (!collabProvider.isOnline) {
+        toast.info("Reconnecting — changes will sync automatically once online");
+        return;
+      }
+      if (collabProvider.hasPendingUpdates) {
+        const acked = await collabProvider.waitForPendingAck(3_000);
+        if (!acked) {
+          toast.info("Waiting for live sync — changes will save once reconnected");
+          return;
+        }
+      }
+      const nextMarkdown = serializeEditorToMerakMarkdown(editor);
+      if (nextMarkdown.includes("](blob:")) return;
+      lastEmittedMarkdownRef.current = nextMarkdown;
+      pendingLocalProjectionRef.current = false;
+      if (collabProvider.seq > 0) {
+        await onSaveRef.current(nextMarkdown, {
+          collabGeneration: collabProvider.generation,
+          collabSeq: collabProvider.seq,
+        });
+      }
+      return;
+    }
     const nextMarkdown = serializeEditorToMerakMarkdown(editor);
+    if (nextMarkdown.includes("](blob:")) return;
     lastEmittedMarkdownRef.current = nextMarkdown;
     await onSaveRef.current(nextMarkdown);
-  }, [editor, readOnly]);
+  }, [collabProvider, editor, effectiveReadOnly]);
 
-  useGlobalSaveShortcut(Boolean(onSave) && !readOnly, handleSave);
+  useGlobalSaveShortcut(Boolean(onSave) && !effectiveReadOnly, handleSave);
 
   const renderSideMenu = useCallback(
     () => (
@@ -1710,6 +2059,12 @@ export function MarkdownEditor({
             onKeyDownCapture={handleEditorKeyDownCapture}
             onDragOver={handleEditorDragOver}
             onDragLeave={handleEditorDragLeave}
+            onBlurCapture={(event) => {
+              const nextFocused = event.relatedTarget as Node | null;
+              if (!nextFocused || !event.currentTarget.contains(nextFocused)) {
+                collabProvider?.clearCursor();
+              }
+            }}
             {...stylex.props(styles.editorScroll)}
           >
           <div
@@ -1780,16 +2135,41 @@ export function MarkdownEditor({
               onPatch={(patch) => onUpdateMeta?.({ propertiesPatch: patch })}
             />
           </div>
+          {collabProvider && !isCollabSynced ? (
+            <div
+              data-slot="merak-collab-connecting"
+              style={{
+                padding: "8px 54px 24px",
+                whiteSpace: "pre-wrap",
+                lineHeight: 1.65,
+                opacity: 0.85,
+              }}
+            >
+              <div
+                style={{
+                  marginBottom: "12px",
+                  fontSize: "12px",
+                  opacity: 0.65,
+                  userSelect: "none",
+                }}
+              >
+                Connecting to live collaboration (read-only until synced)…
+              </div>
+              {node.content}
+            </div>
+          ) : null}
+
+          <div style={collabProvider && !isCollabSynced ? { display: "none" } : undefined}>
           <BlockNoteView
             editor={editor}
             theme={theme}
-            editable={!readOnly}
+            editable={!effectiveReadOnly}
             slashMenu={false}
             sideMenu={false}
             filePanel={false}
             onChange={handleEditorChange}
           >
-            {!readOnly ? (
+            {!effectiveReadOnly ? (
               <>
                 <SideMenuController
                   sideMenu={renderSideMenu}
@@ -1803,6 +2183,7 @@ export function MarkdownEditor({
               </>
             ) : null}
           </BlockNoteView>
+          </div>
 
           <MarkdownBlockComments
             nodeId={node.id}

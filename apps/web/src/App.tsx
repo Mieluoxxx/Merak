@@ -198,9 +198,14 @@ export function App() {
   const [editorHeaderSlot, setEditorHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [headerShareOpen, setHeaderShareOpen] = useState(false);
+  const [collabResetNonce, setCollabResetNonce] = useState(0);
 
   const contentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reportPresenceActivityRef = useRef<
+    ((nodeId: string, state: "viewing" | "editing") => void) | null
+  >(null);
+  const lastActivityPingRef = useRef(0);
   const redeemedInviteRef = useRef<string | null>(null);
   const stagedPatchRef = useRef<Map<string, NodePatchPayload>>(new Map());
   const activeNodeRef = useRef<NodeDetailDto | null>(null);
@@ -281,11 +286,15 @@ export function App() {
     () =>
       createNodeSaveQueue({
         getExpectedVersion: (nodeId) => {
-          const target = activeNodeRef.current;
-          if (target?.id === nodeId) {
-            return target.version;
+          const cachedVersion = queryClient.getQueryData<NodeDetailDto>(
+            workspaceQueryKeys.node(nodeId),
+          )?.version;
+          const refVersion =
+            activeNodeRef.current?.id === nodeId ? activeNodeRef.current.version : undefined;
+          if (cachedVersion !== undefined && refVersion !== undefined) {
+            return Math.max(cachedVersion, refVersion);
           }
-          return queryClient.getQueryData<NodeDetailDto>(workspaceQueryKeys.node(nodeId))?.version;
+          return cachedVersion ?? refVersion;
         },
         sendPatch: (nodeId, payload, options) => {
           void queryClient.cancelQueries({ queryKey: workspaceQueryKeys.node(nodeId) });
@@ -302,7 +311,14 @@ export function App() {
             });
           }
         },
-        onError: (nodeId, err) => {
+        onError: (nodeId, err, sent) => {
+          // Stale CRDT projections (409) are expected during external resets; refresh silently instead of alarming the user.
+          if (sent.collabSync && err instanceof Error && /stale|conflict|locked/i.test(err.message)) {
+            if (activeNodeRef.current?.id === nodeId) {
+              setSaveStatus("idle");
+            }
+            return;
+          }
           if (activeNodeRef.current?.id === nodeId) {
             setSaveStatus("error");
           }
@@ -351,10 +367,21 @@ export function App() {
   }, [activeNode?.id, saveQueue]);
 
   useEffect(() => {
-    if (!activeNode || isDirty || saveQueue.isBusy(activeNode.id)) return;
-    if (stagedPatchRef.current.has(activeNode.id)) return;
-    setDraft({ nodeId: activeNode.id, content: activeNode.content, title: activeNode.title });
-  }, [activeNode?.version, activeNode?.content, activeNode?.title, isDirty, saveQueue]);
+    if (!activeNode) return;
+    const staged = stagedPatchRef.current.get(activeNode.id);
+    if (!isDirty && !saveQueue.isBusy(activeNode.id) && !staged) {
+      setDraft({ nodeId: activeNode.id, content: activeNode.content, title: activeNode.title });
+      return;
+    }
+    // Keep remote title renames visible even while a collaborative Markdown content projection is queued.
+    if (activeNode.type === "doc" && !staged?.title) {
+      setDraft((prev) =>
+        prev && prev.nodeId === activeNode.id && prev.title !== activeNode.title
+          ? { ...prev, title: activeNode.title }
+          : prev,
+      );
+    }
+  }, [activeNode?.version, activeNode?.content, activeNode?.title, activeNode?.type, isDirty, saveQueue]);
 
   const flushPendingSave = useCallback(
     (options?: { keepalive?: boolean }) => {
@@ -398,11 +425,99 @@ export function App() {
     };
   }, [flushPendingSave]);
 
+  const pingEditingPresence = useCallback((nodeId: string) => {
+    const now = Date.now();
+    if (now - lastActivityPingRef.current < 1200) return;
+    lastActivityPingRef.current = now;
+    reportPresenceActivityRef.current?.(nodeId, "editing");
+  }, []);
+
+  const handleCollabReset = useCallback(
+    async (nodeId: string) => {
+      // Only Markdown documents use CRDT state; preserve unsaved drafts in HTML/Canvas/Excalidraw editors.
+      if (activeNodeRef.current?.id !== nodeId || activeNodeRef.current.type !== "doc") {
+        return;
+      }
+      if (contentTimerRef.current) {
+        clearTimeout(contentTimerRef.current);
+        contentTimerRef.current = null;
+      }
+      // Preserve any pending title edit while clearing only the superseded collaborative body patch.
+      const staged = stagedPatchRef.current.get(nodeId);
+      if (staged?.title !== undefined) {
+        stagedPatchRef.current.set(nodeId, { title: staged.title });
+      } else {
+        stagedPatchRef.current.delete(nodeId);
+        setIsDirty(false);
+      }
+      await queryClient.refetchQueries({ queryKey: workspaceQueryKeys.node(nodeId) });
+      setCollabResetNonce((n) => n + 1);
+    },
+    [queryClient],
+  );
+
+  const handleCollabProject = useCallback(
+    (nextContent: string, meta: { collabGeneration: number; collabSeq: number }) => {
+      const target = activeNodeRef.current;
+      if (!target || target.isLocked || target.type !== "doc") return;
+      const nodeId = target.id;
+      pingEditingPresence(nodeId);
+
+      setDraft((prev) => ({
+        nodeId,
+        content: nextContent,
+        title: prev?.nodeId === nodeId ? prev.title : target.title,
+      }));
+      setIsDirty(true);
+      setSaveStatus("idle");
+
+      const prevStaged = stagedPatchRef.current.get(nodeId) ?? {};
+      const nextGen = meta.collabGeneration;
+      const prevGen = prevStaged.collabGeneration ?? 0;
+      if (nextGen < prevGen) return;
+      if (nextGen === prevGen && meta.collabSeq < (prevStaged.collabSeq ?? 0)) return;
+
+      stagedPatchRef.current.set(nodeId, {
+        ...prevStaged,
+        content: nextContent,
+        collabSync: true,
+        collabGeneration: nextGen,
+        collabSeq: meta.collabSeq,
+      });
+
+      if (contentTimerRef.current) {
+        clearTimeout(contentTimerRef.current);
+      }
+      contentTimerRef.current = setTimeout(() => {
+        contentTimerRef.current = null;
+        const staged = stagedPatchRef.current.get(nodeId);
+        if (staged) {
+          const { content, collabSync, collabGeneration, collabSeq, ...rest } = staged;
+          if (rest.title !== undefined) {
+            stagedPatchRef.current.set(nodeId, rest);
+          } else {
+            stagedPatchRef.current.delete(nodeId);
+          }
+          if (content !== undefined) {
+            void saveQueue.enqueue(nodeId, {
+              content,
+              collabSync: collabSync ?? true,
+              collabGeneration,
+              collabSeq,
+            });
+          }
+        }
+      }, 1000);
+    },
+    [pingEditingPresence, saveQueue],
+  );
+
   const handleContentChange = useCallback(
     (nextContent: string) => {
       const target = activeNodeRef.current;
       if (!target || target.isLocked) return;
       const nodeId = target.id;
+      pingEditingPresence(nodeId);
 
       setDraft((prev) => ({
         nodeId,
@@ -422,23 +537,29 @@ export function App() {
         contentTimerRef.current = null;
         const staged = stagedPatchRef.current.get(nodeId);
         if (staged) {
-          const { content, ...rest } = staged;
+          const { content, collabSync, collabGeneration, collabSeq, ...rest } = staged;
           if (rest.title !== undefined) {
             stagedPatchRef.current.set(nodeId, rest);
           } else {
             stagedPatchRef.current.delete(nodeId);
           }
           if (content !== undefined) {
-            void saveQueue.enqueue(nodeId, { content });
+            void saveQueue.enqueue(nodeId, {
+              content,
+              ...(collabSync ? { collabSync, collabGeneration, collabSeq } : {}),
+            });
           }
         }
       }, 600);
     },
-    [saveQueue],
+    [pingEditingPresence, saveQueue],
   );
 
   const handleImmediateSave = useCallback(
-    async (nextContent: string) => {
+    async (
+      nextContent: string,
+      meta?: { collabGeneration?: number; collabSeq?: number },
+    ) => {
       const target = activeNodeRef.current;
       if (!target || target.isLocked) return;
       const nodeId = target.id;
@@ -448,7 +569,13 @@ export function App() {
       }
       const staged = stagedPatchRef.current.get(nodeId);
       if (staged) {
-        const { content: _drop, ...rest } = staged;
+        const {
+          content: _drop,
+          collabSync: _dropCollab,
+          collabGeneration: _dropGen,
+          collabSeq: _dropSeq,
+          ...rest
+        } = staged;
         if (rest.title !== undefined) {
           stagedPatchRef.current.set(nodeId, rest);
         } else {
@@ -461,7 +588,16 @@ export function App() {
         title: prev?.nodeId === nodeId ? prev.title : target.title,
       }));
       setSaveStatus("saving");
-      await saveQueue.enqueue(nodeId, { content: nextContent });
+      await saveQueue.enqueue(nodeId, {
+        content: nextContent,
+        ...(target.type === "doc" && meta?.collabGeneration !== undefined
+          ? {
+              collabSync: true,
+              collabGeneration: meta.collabGeneration,
+              collabSeq: meta.collabSeq,
+            }
+          : {}),
+      });
     },
     [saveQueue],
   );
@@ -471,6 +607,7 @@ export function App() {
       const target = activeNodeRef.current;
       if (!target || target.isLocked) return;
       const nodeId = target.id;
+      pingEditingPresence(nodeId);
 
       setDraft((prev) => ({
         nodeId,
@@ -848,11 +985,16 @@ export function App() {
       onThemeChange={setThemeMode}
       editingContext={{
         editingNodeId: activeNode?.id ?? null,
+        editingNodeType: activeNode?.type ?? null,
         localVersion: activeNode?.version ?? null,
         isDirty,
         currentUserId: session.data.user.id,
+        currentUserName: session.data.user.name,
+        currentUserEmail: session.data.user.email,
       }}
       onReloadRemoteNode={handleReloadRemoteNode}
+      onCollabReset={(nodeId) => void handleCollabReset(nodeId)}
+      reportPresenceActivityRef={reportPresenceActivityRef}
       headerTitle={headerTitle}
       headerActions={headerActions}
       onNodeCreated={(created) => {
@@ -872,7 +1014,7 @@ export function App() {
       ) : activeNode ? (
         <div {...stylex.props(styles.editorContainer)}>
           <AssetEditorRouter
-            key={activeNode.id}
+            key={`${activeNode.id}:${collabResetNonce}`}
             node={{
               ...activeNode,
               title: effectiveDraftTitle,
@@ -882,6 +1024,8 @@ export function App() {
             theme={resolvedTheme}
             onChange={handleContentChange}
             onSave={handleImmediateSave}
+            onCollabProject={handleCollabProject}
+            onEditActivity={() => pingEditingPresence(activeNode.id)}
             onTitleChange={handleTitleChange}
             onTitleCommit={handleTitleCommit}
             onUpdateMeta={handleUpdateMeta}

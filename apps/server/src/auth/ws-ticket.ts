@@ -14,6 +14,7 @@ interface WsTicketPayload {
   actorType: "human" | "agent";
   tokenId?: string;
   tokenName?: string;
+  tokenExpiresAt?: string | null;
   tokenScopes?: AuthContext["tokenScopes"];
   exp: number;
 }
@@ -40,6 +41,7 @@ export function createWsTicket(
     actorType: ctx.actorType,
     ...(ctx.tokenId !== undefined ? { tokenId: ctx.tokenId } : {}),
     ...(ctx.tokenName !== undefined ? { tokenName: ctx.tokenName } : {}),
+    ...(ctx.tokenExpiresAt !== undefined ? { tokenExpiresAt: ctx.tokenExpiresAt } : {}),
     ...(ctx.tokenScopes !== undefined ? { tokenScopes: ctx.tokenScopes } : {}),
     exp,
   };
@@ -100,6 +102,7 @@ export function verifyWsTicket(
       actorType: parsed.actorType === "agent" ? "agent" : "human",
       ...(parsed.tokenId !== undefined ? { tokenId: parsed.tokenId } : {}),
       ...(parsed.tokenName !== undefined ? { tokenName: parsed.tokenName } : {}),
+      ...(parsed.tokenExpiresAt !== undefined ? { tokenExpiresAt: parsed.tokenExpiresAt } : {}),
       ...(parsed.tokenScopes !== undefined ? { tokenScopes: parsed.tokenScopes } : {}),
     };
   } catch {

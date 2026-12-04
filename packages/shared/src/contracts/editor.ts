@@ -12,7 +12,15 @@ export interface AssetEditorProps {
   readOnly?: boolean;
   theme: "light" | "dark";
   onChange: (nextContent: string) => void;
-  onSave?: (nextContent: string) => Promise<void>;
+  onSave?: (
+    nextContent: string,
+    meta?: { collabGeneration?: number; collabSeq?: number },
+  ) => Promise<void>;
+  onCollabProject?: (
+    nextContent: string,
+    meta: { collabGeneration: number; collabSeq: number },
+  ) => void;
+  onEditActivity?: () => void;
   onTitleChange?: (nextTitle: string) => void;
   onTitleCommit?: () => void | Promise<void>;
   onUpdateMeta?: (patch: {
