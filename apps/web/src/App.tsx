@@ -18,7 +18,7 @@ import {
 import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Blocks, FileText, Folder, Lock, Network, PenTool, Sparkles } from "lucide-react";
+import { Blocks, FileText, Folder, Lock, Network, PenTool } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -27,6 +27,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import { BrandLogo } from "./components/BrandLogo.js";
 import {
   AssetEditorRouter,
   NodeHistoryDrawer,
@@ -815,7 +816,7 @@ export function App() {
         </div>
       ) : (
         <EmptyState
-          icon={<Sparkles size={28} />}
+          icon={<BrandLogo size="md" decorative />}
           title={effectiveSpaceId ? "Select or create an asset" : "Create your first space"}
           description={
             effectiveSpaceId

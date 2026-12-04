@@ -17,8 +17,9 @@ import {
 } from "@merak/ui";
 import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
-import { Lock, ShieldCheck, Sparkles, Ticket } from "lucide-react";
+import { Lock, ShieldCheck, Ticket } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { BrandLogo } from "../../components/BrandLogo.js";
 import {
   extractAuthError,
   signInWithEmail,
@@ -59,15 +60,7 @@ const styles = stylex.create({
     gap: space.xs,
     marginBottom: space.xl,
   },
-  brandBadge: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: "40px",
-    height: "40px",
-    borderRadius: radius.lg,
-    backgroundColor: colors.accentSubtle,
-    color: colors.accent,
+  brandMark: {
     marginBottom: space.xs,
   },
   title: {
@@ -262,9 +255,7 @@ export function AuthScreen({ defaultMode = "sign-in", onAuthenticated }: AuthScr
     <div data-slot="merak-auth-screen" {...stylex.props(styles.page)}>
       <div {...stylex.props(styles.container)}>
         <div {...stylex.props(styles.header)}>
-          <div {...stylex.props(styles.brandBadge)}>
-            <Sparkles size={20} />
-          </div>
+          <BrandLogo size="lg" decorative xstyle={styles.brandMark} />
           <h1 {...stylex.props(styles.title)}>Merak Workspace</h1>
           <p {...stylex.props(styles.subtitle)}>
             Human-agent collaborative knowledge base, whiteboards, and artifacts.
