@@ -193,7 +193,7 @@ export function registerWorkspaceTools(
           }
 
           const lines = [
-            `${space.id} "${space.name}" (${space.visibility})`,
+            `${space.id} "${space.name}" (${space.visibility}, role: ${space.myRole}, members: ${space.memberCount})`,
             ...formatCompactTree(targetNodes, commentCounts, maxDepth),
           ];
           return new ToolReceipt({

@@ -22,7 +22,6 @@ export type McpTokenScope = z.infer<typeof mcpTokenScopeSchema>;
 
 export const mcpTokenDtoSchema = z.object({
   id: z.string(),
-  orgId: z.string(),
   userId: z.string(),
   name: z.string(),
   prefix: z.string(),

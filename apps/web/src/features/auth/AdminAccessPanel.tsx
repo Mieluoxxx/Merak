@@ -48,8 +48,7 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
-import { useActiveOrganization } from "../../lib/auth-client.js";
+import { useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useIsMobile } from "../../lib/use-is-mobile.js";
 import {
   createAdminBackup,
@@ -60,6 +59,7 @@ import {
   fetchAdminSettings,
   fetchCurrentActor,
   fetchInviteCodes,
+  fetchSpaces,
   formatBytes,
   shortHash,
   updateRegistrationMode,
@@ -733,11 +733,15 @@ function getInviteStatus(invite: InviteCodeDto): {
 
 export function AdminAccessPanel() {
   const queryClient = useQueryClient();
-  const activeOrg = useActiveOrganization();
 
   const meQuery = useQuery({
     queryKey: workspaceQueryKeys.me(),
     queryFn: fetchCurrentActor,
+  });
+  const spacesQuery = useQuery({
+    queryKey: workspaceQueryKeys.spaces(),
+    queryFn: () => fetchSpaces(),
+    enabled: meQuery.data?.isAdmin !== false,
   });
   const settingsQuery = useQuery({
     queryKey: workspaceQueryKeys.adminSettings(),
@@ -757,8 +761,9 @@ export function AdminAccessPanel() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [note, setNote] = useState("");
-  const [targetScope, setTargetScope] = useState<"personal" | "active_org">("active_org");
-  const [grantRole, setGrantRole] = useState<InviteGrantRole>("member");
+  const [targetScope, setTargetScope] = useState<"personal" | "project">("personal");
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string>("");
+  const [grantRole, setGrantRole] = useState<InviteGrantRole>("editor");
   const [maxUses, setMaxUses] = useState("1");
   const [expiryChoice, setExpiryChoice] = useState("168");
   const [usesError, setUsesError] = useState<string | null>(null);
@@ -773,10 +778,16 @@ export function AdminAccessPanel() {
   const formIdPrefix = useId();
   const maxUsesInputRef = useRef<HTMLInputElement | null>(null);
 
-  const canInviteToOrg =
-    meQuery.data?.role === "owner" || meQuery.data?.role === "admin";
-  const effectiveTargetScope = canInviteToOrg ? targetScope : "personal";
-  const workspaceName = activeOrg.data?.name ?? "Active Workspace";
+  const ownedSpaces = useMemo(
+    () => (spacesQuery.data ?? []).filter((s) => s.myRole === "owner"),
+    [spacesQuery.data],
+  );
+  const effectiveSpaceId =
+    selectedSpaceId && ownedSpaces.some((s) => s.id === selectedSpaceId)
+      ? selectedSpaceId
+      : (ownedSpaces[0]?.id ?? "");
+  const canGrantToProject = ownedSpaces.length > 0;
+  const effectiveTargetScope = canGrantToProject ? targetScope : "personal";
 
   const modeMutation = useMutation({
     mutationFn: updateRegistrationMode,
@@ -894,7 +905,8 @@ export function AdminAccessPanel() {
       note: note.trim() || null,
       maxUses: parsedUses,
       expiresInHours: expiryEntry?.hours ?? null,
-      grantToActiveOrg: effectiveTargetScope === "active_org",
+      grantSpaceId:
+        effectiveTargetScope === "project" && effectiveSpaceId ? effectiveSpaceId : null,
       grantRole,
     });
   };
@@ -1072,9 +1084,9 @@ export function AdminAccessPanel() {
                   <div {...stylex.props(styles.mobileList)}>
                     {invites.map((invite) => {
                       const status = getInviteStatus(invite);
-                      const scopeText = invite.grantOrgId
-                        ? (invite.grantOrgName ?? "Workspace")
-                        : "Personal";
+                      const scopeText = invite.grantSpaceId
+                        ? `${invite.grantSpaceName ?? "Project"} (${invite.grantRole})`
+                        : "Account only";
 
                       return (
                         <div key={invite.id} {...stylex.props(styles.mobileRow)}>
@@ -1446,9 +1458,9 @@ export function AdminAccessPanel() {
           <div {...stylex.props(styles.list)}>
             {invites.map((invite) => {
               const status = getInviteStatus(invite);
-              const scopeText = invite.grantOrgId
-                ? `${invite.grantOrgName ?? "Workspace"} (${invite.grantRole})`
-                : "Personal workspace";
+              const scopeText = invite.grantSpaceId
+                ? `${invite.grantSpaceName ?? "Project"} (${invite.grantRole})`
+                : "Account registration only";
 
               return (
                 <div key={invite.id} {...stylex.props(styles.row)}>
@@ -1563,35 +1575,6 @@ export function AdminAccessPanel() {
                     data-merak-radio-card="true"
                     {...stylex.props(
                       styles.radioCard,
-                      effectiveTargetScope === "active_org" && styles.radioCardChecked,
-                      !canInviteToOrg && styles.radioCardDisabled,
-                    )}
-                  >
-                    <input
-                      type="radio"
-                      name={`${formIdPrefix}-destination`}
-                      value="active_org"
-                      checked={effectiveTargetScope === "active_org"}
-                      disabled={!canInviteToOrg}
-                      onChange={() => {
-                        if (canInviteToOrg) setTargetScope("active_org");
-                      }}
-                      {...stylex.props(styles.nativeRadio)}
-                    />
-                    <span {...stylex.props(styles.radioCardBody)}>
-                      <span {...stylex.props(styles.radioCardTitle)}>
-                        Join {workspaceName}
-                      </span>
-                      {!canInviteToOrg ? (
-                        <span {...stylex.props(styles.radioCardTag)}>Admin only</span>
-                      ) : null}
-                    </span>
-                  </label>
-
-                  <label
-                    data-merak-radio-card="true"
-                    {...stylex.props(
-                      styles.radioCard,
                       effectiveTargetScope === "personal" && styles.radioCardChecked,
                     )}
                   >
@@ -1605,47 +1588,99 @@ export function AdminAccessPanel() {
                     />
                     <span {...stylex.props(styles.radioCardBody)}>
                       <span {...stylex.props(styles.radioCardTitle)}>
-                        New Personal Workspace
+                        Account Registration Only
+                      </span>
+                    </span>
+                  </label>
+
+                  <label
+                    data-merak-radio-card="true"
+                    {...stylex.props(
+                      styles.radioCard,
+                      effectiveTargetScope === "project" && styles.radioCardChecked,
+                      !canGrantToProject && styles.radioCardDisabled,
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name={`${formIdPrefix}-destination`}
+                      value="project"
+                      checked={effectiveTargetScope === "project"}
+                      disabled={!canGrantToProject}
+                      onChange={() => {
+                        if (canGrantToProject) setTargetScope("project");
+                      }}
+                      {...stylex.props(styles.nativeRadio)}
+                    />
+                    <span {...stylex.props(styles.radioCardBody)}>
+                      <span {...stylex.props(styles.radioCardTitle)}>
+                        Also Join a Project
                       </span>
                     </span>
                   </label>
                 </div>
               </fieldset>
 
-              {effectiveTargetScope === "active_org" ? (
-                <fieldset {...stylex.props(styles.fieldset)}>
-                  <legend {...stylex.props(styles.legend)}>Role</legend>
-                  <div {...stylex.props(styles.pillGridTwo)}>
-                    {(
-                      [
-                        { value: "member", label: "Member" },
-                        { value: "admin", label: "Admin" },
-                      ] as const
-                    ).map((opt) => {
-                      const checked = grantRole === opt.value;
-                      return (
-                        <label
-                          key={opt.value}
-                          data-merak-radio-card="true"
-                          {...stylex.props(
-                            styles.expiryPill,
-                            checked && styles.expiryPillChecked,
-                          )}
-                        >
-                          <input
-                            type="radio"
-                            name={`${formIdPrefix}-role`}
-                            value={opt.value}
-                            checked={checked}
-                            onChange={() => setGrantRole(opt.value)}
-                            {...stylex.props(styles.visuallyHiddenInput)}
-                          />
-                          <span>{opt.label}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </fieldset>
+              {effectiveTargetScope === "project" && canGrantToProject ? (
+                <>
+                  <Field name="invite-space">
+                    <FieldLabel>Project</FieldLabel>
+                    <select
+                      value={effectiveSpaceId}
+                      onChange={(e) => setSelectedSpaceId(e.target.value)}
+                      style={{
+                        width: "100%",
+                        height: "36px",
+                        paddingInline: "10px",
+                        borderRadius: "8px",
+                        border: "1px solid var(--merak-border, #d4d4d8)",
+                        background: "var(--merak-bg, transparent)",
+                        color: "inherit",
+                        fontSize: "14px",
+                      }}
+                    >
+                      {ownedSpaces.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.visibility})
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+
+                  <fieldset {...stylex.props(styles.fieldset)}>
+                    <legend {...stylex.props(styles.legend)}>Project Role</legend>
+                    <div {...stylex.props(styles.pillGridTwo)}>
+                      {(
+                        [
+                          { value: "editor", label: "Editor" },
+                          { value: "viewer", label: "Viewer" },
+                        ] as const
+                      ).map((opt) => {
+                        const checked = grantRole === opt.value;
+                        return (
+                          <label
+                            key={opt.value}
+                            data-merak-radio-card="true"
+                            {...stylex.props(
+                              styles.expiryPill,
+                              checked && styles.expiryPillChecked,
+                            )}
+                          >
+                            <input
+                              type="radio"
+                              name={`${formIdPrefix}-role`}
+                              value={opt.value}
+                              checked={checked}
+                              onChange={() => setGrantRole(opt.value)}
+                              {...stylex.props(styles.visuallyHiddenInput)}
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                </>
               ) : null}
 
               <Field name="invite-uses">

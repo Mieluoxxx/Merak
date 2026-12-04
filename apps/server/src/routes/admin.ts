@@ -4,6 +4,7 @@ import {
   API_ROUTES,
   createInviteCodeInputSchema,
   type CurrentActorDto,
+  redeemInviteCodeInputSchema,
   updateAdminSettingsInputSchema,
   type WsTicketResponseDto,
 } from "@merak/shared";
@@ -32,12 +33,17 @@ export function mountAdminRoutes(
       userId: ctx.userId,
       email: ctx.userEmail ?? "",
       name: ctx.userName ?? "",
-      orgId: ctx.orgId,
-      role: ctx.role,
       isAdmin: ctx.isAdmin,
       wsUrl: env.PUBLIC_WS_URL ?? null,
     };
     return c.json(payload);
+  });
+
+  app.post(API_ROUTES.invitesRedeem, async (c) => {
+    const ctx = getAuthContext(c);
+    const input = await parseJsonBody(c, redeemInviteCodeInputSchema);
+    const result = await services.admin.redeemInviteCode(ctx, input.code);
+    return c.json(result);
   });
 
   // Short-lived stateless WebSocket ticket for cross-origin / Firebase Hosting deployments.

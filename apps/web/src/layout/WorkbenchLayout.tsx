@@ -79,9 +79,9 @@ export interface WorkbenchLayoutProps {
   /** Workspace editor/main content slot when `activeView === "workspace"`. */
   children?: ReactNode;
   /** Callbacks for lifecycle events. */
+  onSpaceLeft?: (spaceId: string) => void;
   onNodeCreated?: (node: NodeDetailDto) => void;
   onNodeDeleted?: (nodeId: string, spaceId: string) => void;
-  onOrganizationChanged?: (organizationId: string) => void;
   onSignedOut?: () => void;
 }
 
@@ -238,9 +238,9 @@ export function WorkbenchLayout({
   headerActions,
   sidebar,
   children,
+  onSpaceLeft,
   onNodeCreated,
   onNodeDeleted,
-  onOrganizationChanged,
   onSignedOut,
 }: WorkbenchLayoutProps) {
   const queryClient = useQueryClient();
@@ -690,6 +690,7 @@ export function WorkbenchLayout({
                   onSelectSpace={(spaceId) => setSpaceId(spaceId)}
                   onSelectNode={handleSelectNode}
                   onOpenCommandPalette={handleOpenCommandPalette}
+                  onSpaceLeft={onSpaceLeft}
                   onNodeCreated={onNodeCreated}
                   onNodeDeleted={(nodeId, spaceId) => {
                     if (selectedNodeId === nodeId && controlledNodeId === undefined) {
@@ -697,7 +698,6 @@ export function WorkbenchLayout({
                     }
                     onNodeDeleted?.(nodeId, spaceId);
                   }}
-                  onOrganizationChanged={onOrganizationChanged}
                   onSignedOut={onSignedOut}
                 />
               )}

@@ -381,7 +381,7 @@ export function registerNodeTools(
 
           pruneIdempotencyCache();
           const cacheKey = idempotencyKey
-            ? `${ctx.orgId}:${ctx.userId}:${spaceId}:${idempotencyKey}`
+            ? `${ctx.userId}:${spaceId}:${idempotencyKey}`
             : null;
           if (cacheKey) {
             const cached = batchCreateIdempotencyCache.get(cacheKey);

@@ -59,6 +59,7 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
     db: dbInstance,
     sqlite: sqliteInstance,
     pgPool: pgPoolInstance,
+    realtime,
   });
   const backups = createBackupService({
     sqlite: sqliteInstance,

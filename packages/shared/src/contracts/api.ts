@@ -9,9 +9,17 @@ export const API_ROUTES = {
   adminBackups: "/api/admin/backups",
   adminBackupById: (snapshotId: string) => `/api/admin/backups/${snapshotId}`,
   adminBackupDownload: (snapshotId: string) => `/api/admin/backups/${snapshotId}/download`,
+  invitesRedeem: "/api/invites/redeem",
+  usersSearch: "/api/users/search",
   spaces: "/api/spaces",
   spaceById: (spaceId: string) => `/api/spaces/${spaceId}`,
   spaceTree: (spaceId: string) => `/api/spaces/${spaceId}/tree`,
+  spaceMembers: (spaceId: string) => `/api/spaces/${spaceId}/members`,
+  spaceMemberById: (spaceId: string, userId: string) =>
+    `/api/spaces/${spaceId}/members/${userId}`,
+  spaceInvites: (spaceId: string) => `/api/spaces/${spaceId}/invites`,
+  spaceInviteById: (spaceId: string, inviteId: string) =>
+    `/api/spaces/${spaceId}/invites/${inviteId}`,
   nodes: "/api/nodes",
   nodeById: (nodeId: string) => `/api/nodes/${nodeId}`,
   nodePatch: (nodeId: string) => `/api/nodes/${nodeId}/patch`,

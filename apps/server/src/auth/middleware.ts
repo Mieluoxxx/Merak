@@ -1,8 +1,8 @@
-import type { SpaceVisibility } from "@merak/shared";
-import { and, asc, eq } from "drizzle-orm";
+import type { SpaceMemberRole } from "@merak/shared";
+import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import * as schema from "../db/schema.js";
-import { ForbiddenError, UnauthorizedError } from "../services/errors.js";
+import { ForbiddenError, NotFoundError, UnauthorizedError } from "../services/errors.js";
 import type { AuthContext, McpTokenService } from "../services/types.js";
 import type { AuthInstance, MerakDb } from "./index.js";
 import { verifyWsTicket } from "./ws-ticket.js";
@@ -19,6 +19,21 @@ export interface AuthEnv {
   };
 }
 
+type SpaceRow = typeof schema.spaces.$inferSelect;
+
+const SPACE_ROLE_RANK: Record<SpaceMemberRole, number> = {
+  viewer: 1,
+  editor: 2,
+  owner: 3,
+};
+
+export function hasMinSpaceRole(
+  role: SpaceMemberRole,
+  minRole: SpaceMemberRole,
+): boolean {
+  return SPACE_ROLE_RANK[role] >= SPACE_ROLE_RANK[minRole];
+}
+
 export function canAccessSpace(ctx: AuthContext, spaceId: string): boolean {
   if (ctx.authType !== "mcp-token" || !ctx.tokenScopes) {
     return true;
@@ -27,16 +42,6 @@ export function canAccessSpace(ctx: AuthContext, spaceId: string): boolean {
     return true;
   }
   return ctx.tokenScopes.spaceIds.includes(spaceId);
-}
-
-export function canViewSpace(
-  ctx: AuthContext,
-  space: { visibility: SpaceVisibility; ownerUserId: string | null },
-): boolean {
-  if (space.visibility === "shared") {
-    return true;
-  }
-  return space.ownerUserId === ctx.userId;
 }
 
 export function requireSpaceAccess(ctx: AuthContext, spaceId: string): void {
@@ -49,6 +54,81 @@ export function requireWritePermission(ctx: AuthContext): void {
   if (ctx.authType === "mcp-token" && ctx.tokenScopes?.permission !== "write") {
     throw new ForbiddenError("Token does not have write permission");
   }
+}
+
+export async function getSpaceMembership(
+  db: MerakDb,
+  userId: string,
+  spaceId: string,
+): Promise<SpaceMemberRole | null> {
+  const rows = await db
+    .select({ role: schema.spaceMembers.role })
+    .from(schema.spaceMembers)
+    .where(
+      and(
+        eq(schema.spaceMembers.spaceId, spaceId),
+        eq(schema.spaceMembers.userId, userId),
+      ),
+    )
+    .limit(1);
+  return (rows[0]?.role as SpaceMemberRole | undefined) ?? null;
+}
+
+export async function getSpaceMemberUserIds(
+  db: MerakDb,
+  spaceId: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ userId: schema.spaceMembers.userId })
+    .from(schema.spaceMembers)
+    .where(eq(schema.spaceMembers.spaceId, spaceId));
+  return rows.map((r) => r.userId);
+}
+
+export async function assertSpaceRole(
+  db: MerakDb,
+  ctx: AuthContext,
+  spaceId: string,
+  minRole: SpaceMemberRole,
+  opts?: { skipTokenWriteCheck?: boolean },
+): Promise<{ space: SpaceRow; role: SpaceMemberRole }> {
+  const rows = await db
+    .select({
+      space: schema.spaces,
+      role: schema.spaceMembers.role,
+    })
+    .from(schema.spaces)
+    .innerJoin(
+      schema.spaceMembers,
+      and(
+        eq(schema.spaceMembers.spaceId, schema.spaces.id),
+        eq(schema.spaceMembers.userId, ctx.userId),
+      ),
+    )
+    .where(eq(schema.spaces.id, spaceId))
+    .limit(1);
+
+  const match = rows[0];
+  if (!match) {
+    throw new NotFoundError("Project not found");
+  }
+
+  requireSpaceAccess(ctx, match.space.id);
+
+  const role = match.role as SpaceMemberRole;
+  if (!hasMinSpaceRole(role, minRole)) {
+    throw new ForbiddenError(
+      minRole === "owner"
+        ? "Only the project owner can perform this action"
+        : "You do not have edit permission in this project",
+    );
+  }
+
+  if (minRole !== "viewer" && !opts?.skipTokenWriteCheck) {
+    requireWritePermission(ctx);
+  }
+
+  return { space: match.space, role };
 }
 
 function extractBearerToken(headers: Headers): string | null {
@@ -85,51 +165,6 @@ export async function resolveAuthFromHeaders(
   }
 
   const userId = sessionResult.user.id;
-  const activeOrgId =
-    (sessionResult.session as { activeOrganizationId?: string | null }).activeOrganizationId ??
-    null;
-
-  let membership:
-    | {
-        organizationId: string;
-        role: string;
-      }
-    | undefined;
-
-  if (activeOrgId) {
-    const activeRows = await deps.db
-      .select({
-        organizationId: schema.member.organizationId,
-        role: schema.member.role,
-      })
-      .from(schema.member)
-      .where(
-        and(
-          eq(schema.member.organizationId, activeOrgId),
-          eq(schema.member.userId, userId),
-        ),
-      )
-      .limit(1);
-    membership = activeRows[0];
-  }
-
-  if (!membership) {
-    const fallbackRows = await deps.db
-      .select({
-        organizationId: schema.member.organizationId,
-        role: schema.member.role,
-      })
-      .from(schema.member)
-      .where(eq(schema.member.userId, userId))
-      .orderBy(asc(schema.member.createdAt))
-      .limit(1);
-    membership = fallbackRows[0];
-  }
-
-  if (!membership) {
-    return null;
-  }
-
   const userRows = await deps.db
     .select({
       isAdmin: schema.user.isAdmin,
@@ -141,14 +176,15 @@ export async function resolveAuthFromHeaders(
     .limit(1);
 
   const dbUser = userRows[0];
+  if (!dbUser) {
+    return null;
+  }
 
   return {
     userId,
-    orgId: membership.organizationId,
-    role: membership.role,
-    isAdmin: Boolean(dbUser?.isAdmin),
-    userName: dbUser?.name ?? sessionResult.user.name,
-    userEmail: dbUser?.email ?? sessionResult.user.email,
+    isAdmin: Boolean(dbUser.isAdmin),
+    userName: dbUser.name ?? sessionResult.user.name,
+    userEmail: dbUser.email ?? sessionResult.user.email,
     authType: "session",
     actorType: "human",
   };

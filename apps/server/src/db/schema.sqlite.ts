@@ -10,7 +10,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
-// --- Better Auth Core + Organization Plugin Tables ---
+// --- Better Auth Core Tables ---
 
 export const user = sqliteTable("user", {
   id: text("id").primaryKey(),
@@ -34,7 +34,6 @@ export const session = sqliteTable("session", {
   userId: text("user_id")
     .notNull()
     .references(() => user.id, { onDelete: "cascade" }),
-  activeOrganizationId: text("active_organization_id"),
 });
 
 export const account = sqliteTable("account", {
@@ -64,49 +63,7 @@ export const verification = sqliteTable("verification", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-export const organization = sqliteTable("organization", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  slug: text("slug").notNull().unique(),
-  logo: text("logo"),
-  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  metadata: text("metadata"),
-});
-
-export const member = sqliteTable(
-  "member",
-  {
-    id: text("id").primaryKey(),
-    organizationId: text("organization_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
-    userId: text("user_id")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
-    role: text("role").notNull().default("member"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  },
-  (table) => [
-    uniqueIndex("member_org_user_idx").on(table.organizationId, table.userId),
-  ],
-);
-
-export const invitation = sqliteTable("invitation", {
-  id: text("id").primaryKey(),
-  organizationId: text("organization_id")
-    .notNull()
-    .references(() => organization.id, { onDelete: "cascade" }),
-  email: text("email").notNull(),
-  role: text("role"),
-  status: text("status").notNull().default("pending"),
-  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
-  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  inviterId: text("inviter_id")
-    .notNull()
-    .references(() => user.id, { onDelete: "cascade" }),
-});
-
-// --- Instance Settings & Invite-Only Registration ---
+// --- Instance Settings ---
 
 export const appSettings = sqliteTable("app_settings", {
   key: text("key").primaryKey(),
@@ -116,46 +73,18 @@ export const appSettings = sqliteTable("app_settings", {
     .default(sql`(datetime('now'))`),
 });
 
-export const inviteCodes = sqliteTable(
-  "invite_codes",
-  {
-    id: text("id").primaryKey(),
-    code: text("code").notNull().unique(),
-    note: text("note"),
-    grantOrgId: text("grant_org_id").references(() => organization.id, {
-      onDelete: "set null",
-    }),
-    grantRole: text("grant_role", { enum: ["member", "admin"] })
-      .notNull()
-      .default("member"),
-    maxUses: integer("max_uses").notNull().default(1),
-    usedCount: integer("used_count").notNull().default(0),
-    expiresAt: text("expires_at"),
-    createdBy: text("created_by")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
-    createdAt: text("created_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-  },
-  (table) => [index("invite_codes_created_idx").on(table.createdAt)],
-);
-
-// --- Merak Domain Tables ---
+// --- Merak Domain Tables (Project-Level Collaboration) ---
 
 export const spaces = sqliteTable(
   "spaces",
   {
     id: text("id").primaryKey(),
-    orgId: text("org_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
     visibility: text("visibility", { enum: ["shared", "private"] })
       .notNull()
       .default("private"),
-    ownerUserId: text("owner_user_id").references(() => user.id, {
-      onDelete: "cascade",
-    }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
     icon: text("icon"),
@@ -169,8 +98,58 @@ export const spaces = sqliteTable(
       .default(sql`(datetime('now'))`),
   },
   (table) => [
-    uniqueIndex("spaces_org_slug_idx").on(table.orgId, table.slug),
-    index("spaces_org_visibility_idx").on(table.orgId, table.visibility, table.sortOrder),
+    uniqueIndex("spaces_owner_slug_idx").on(table.ownerUserId, table.slug),
+    index("spaces_visibility_sort_idx").on(table.visibility, table.sortOrder),
+  ],
+);
+
+export const spaceMembers = sqliteTable(
+  "space_members",
+  {
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["owner", "editor", "viewer"] })
+      .notNull()
+      .default("editor"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    primaryKey({ columns: [table.spaceId, table.userId] }),
+    index("space_members_user_idx").on(table.userId),
+  ],
+);
+
+export const inviteCodes = sqliteTable(
+  "invite_codes",
+  {
+    id: text("id").primaryKey(),
+    code: text("code").notNull().unique(),
+    note: text("note"),
+    grantSpaceId: text("grant_space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    grantRole: text("grant_role", { enum: ["editor", "viewer"] })
+      .notNull()
+      .default("editor"),
+    maxUses: integer("max_uses").notNull().default(1),
+    usedCount: integer("used_count").notNull().default(0),
+    expiresAt: text("expires_at"),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index("invite_codes_created_idx").on(table.createdAt),
+    index("invite_codes_space_idx").on(table.grantSpaceId),
   ],
 );
 
@@ -263,9 +242,6 @@ export const media = sqliteTable(
   "media",
   {
     id: text("id").primaryKey(),
-    orgId: text("org_id")
-      .notNull()
-      .references(() => organization.id, { onDelete: "cascade" }),
     spaceId: text("space_id").references(() => spaces.id, { onDelete: "set null" }),
     sha256: text("sha256").notNull(),
     filename: text("filename").notNull(),
@@ -279,7 +255,10 @@ export const media = sqliteTable(
       .notNull()
       .default(sql`(datetime('now'))`),
   },
-  (table) => [index("media_org_sha_idx").on(table.orgId, table.sha256)],
+  (table) => [
+    index("media_space_sha_idx").on(table.spaceId, table.sha256),
+    index("media_creator_sha_idx").on(table.createdBy, table.sha256),
+  ],
 );
 
 export const mediaRefs = sqliteTable(
@@ -295,24 +274,25 @@ export const mediaRefs = sqliteTable(
   (table) => [primaryKey({ columns: [table.mediaId, table.nodeId] })],
 );
 
-export const mcpTokens = sqliteTable("mcp_tokens", {
-  id: text("id").primaryKey(),
-  orgId: text("org_id")
-    .notNull()
-    .references(() => organization.id, { onDelete: "cascade" }),
-  userId: text("user_id")
-    .notNull()
-    .references(() => user.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  prefix: text("prefix").notNull(),
-  tokenHash: text("token_hash").notNull().unique(),
-  scopesJson: text("scopes_json").notNull(),
-  lastUsedAt: text("last_used_at"),
-  expiresAt: text("expires_at"),
-  createdAt: text("created_at")
-    .notNull()
-    .default(sql`(datetime('now'))`),
-});
+export const mcpTokens = sqliteTable(
+  "mcp_tokens",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    prefix: text("prefix").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    scopesJson: text("scopes_json").notNull(),
+    lastUsedAt: text("last_used_at"),
+    expiresAt: text("expires_at"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index("mcp_tokens_user_idx").on(table.userId)],
+);
 
 export const commentThreads = sqliteTable(
   "comment_threads",

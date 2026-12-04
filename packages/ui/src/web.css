@@ -285,6 +285,86 @@
     }
   }
 
+  /* Prevent accidental text highlighting on UI chrome while keeping inputs and content text selectable. */
+  :is(
+    [data-slot="button"],
+    [data-slot="toggle"],
+    [data-slot="toggle-group"],
+    [data-slot="toolbar"],
+    [data-slot="file-input-trigger"],
+    [data-slot="dialog-trigger"],
+    [data-slot="dialog-close"],
+    [data-slot="dialog-title"],
+    [data-slot="alert-dialog-trigger"],
+    [data-slot="alert-dialog-close"],
+    [data-slot="alert-dialog-title"],
+    [data-slot="drawer-trigger"],
+    [data-slot="drawer-close"],
+    [data-slot="drawer-title"],
+    [data-slot="combobox-trigger"],
+    [data-slot="combobox-content"],
+    [data-slot="combobox-item"],
+    [data-slot="autocomplete-content"],
+    [data-slot="autocomplete-item"],
+    [data-slot="select-trigger"],
+    [data-slot="select-content"],
+    [data-slot="select-item"],
+    [data-slot="tooltip-trigger"],
+    [data-slot="tooltip-content"],
+    [data-slot="popover-trigger"],
+    [data-slot="popover-close"],
+    [data-slot="popover-title"],
+    [data-slot="menu-trigger"],
+    [data-slot="menu-content"],
+    [data-slot="menu-item"],
+    [data-slot="menu-checkbox-item"],
+    [data-slot="menu-radio-item"],
+    [data-slot="menu-group-label"],
+    [data-slot="menubar"],
+    [data-slot="trigger-menu-content"],
+    [data-slot="trigger-menu-item"],
+    [data-slot="command-list"],
+    [data-slot="command-item"],
+    [data-slot="command-group-label"],
+    [data-slot="listbox"],
+    [data-slot="listbox-item"],
+    [data-slot="navigation-menu"],
+    [data-slot="collapsible-trigger"],
+    [data-slot="accordion-trigger"],
+    [data-slot="tree"],
+    [data-slot="tabs-list"],
+    [data-slot="tabs-tab"],
+    [data-slot="segmented-control"],
+    [data-slot="segmented-control-item"],
+    [data-slot="field-label"],
+    [data-slot="field-legend"],
+    [data-slot="label"],
+    [data-slot="checkbox"],
+    [data-slot="radio"],
+    [data-slot="switch"],
+    [data-slot="slider"],
+    [data-slot="calendar"],
+    [data-slot="avatar"],
+    [data-slot="merak-badge"],
+    [data-slot="merak-empty-state"],
+    [data-merak-radio-card="true"]
+  ) {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  :is(
+    [data-slot="input"],
+    [data-slot="textarea"],
+    [data-slot="command-input"],
+    [data-slot="combobox-input"],
+    [data-slot="autocomplete-input"],
+    [data-slot="trigger-menu-input"]
+  ) {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
   [data-slot="separator"] {
     background: var(--ui-border);
   }
