@@ -62,7 +62,7 @@ Merak 的每个空间都通过 LexoRank 有序树组织五种原生节点类型�
 
 ## 为 AI Agent 而生（MCP v2）
 
-Merak 在 `/mcp` 端点提供符合最新规范的 **Streamable HTTP MCP 服务端**（`merak-mcp` v0.2.0）。全部 18 个工具均声明完整的 Zod `outputSchema`，并返回结构一致的 `structuredContent`。
+Merak 在 `/mcp` 端点提供符合最新规范的 **Streamable HTTP MCP 服务端**（`merak-mcp` v0.2.1）。全部 18 个工具均声明完整的 Zod `outputSchema`，并返回结构一致的 `structuredContent`。
 
 ```mermaid
 sequenceDiagram
