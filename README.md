@@ -62,7 +62,7 @@ Every space in Merak organizes work as a LexoRank-ordered hierarchy of five nati
 
 ## Built for AI Agents (MCP v2)
 
-Merak exposes a spec-compliant **Streamable HTTP MCP server** at `/mcp` (`merak-mcp` v0.2.0). Every tool declares a strict Zod `outputSchema` and returns aligned `structuredContent`.
+Merak exposes a spec-compliant **Streamable HTTP MCP server** at `/mcp` (`merak-mcp` v0.2.1). Every tool declares a strict Zod `outputSchema` and returns aligned `structuredContent`.
 
 ```mermaid
 sequenceDiagram

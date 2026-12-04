@@ -5,7 +5,7 @@ import { registerMcpTools } from "./tools.js";
 
 export const MERAK_MCP_SERVER_INFO = {
   name: "merak-mcp",
-  version: "0.2.0",
+  version: "0.2.1",
 } as const;
 
 export const MERAK_MCP_INSTRUCTIONS = [
