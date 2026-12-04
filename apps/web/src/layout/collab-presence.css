@@ -1,0 +1,136 @@
+/* Header collaborator presence avatars & "writing…" indicator */
+.merak-presence-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.merak-presence-writing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  background-color: color-mix(in srgb, var(--merak-presence-accent, #2563eb) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--merak-presence-accent, #2563eb) 32%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.merak-presence-writing-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.merak-presence-dot {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--merak-presence-accent, #2563eb);
+  flex-shrink: 0;
+}
+
+@keyframes merak-presence-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.75);
+  }
+}
+
+.merak-presence-dot {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: merak-presence-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+.merak-presence-avatars {
+  display: inline-flex;
+  align-items: center;
+  flex-direction: row-reverse;
+}
+
+.merak-presence-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -6px;
+  padding: 0;
+  border-radius: 999px;
+  border-width: 2px;
+  border-style: solid;
+  background-color: var(--merak-peer-color, #2563eb);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  cursor: pointer;
+  transition: transform 0.14s ease;
+}
+
+.merak-presence-avatar:last-child {
+  margin-left: 0;
+}
+
+.merak-presence-avatar:hover {
+  z-index: 4;
+  transform: translateY(-1px) scale(1.06);
+}
+
+.merak-presence-avatar:focus-visible {
+  outline: 2px solid var(--merak-peer-color, #2563eb);
+  outline-offset: 2px;
+  z-index: 5;
+}
+
+.merak-presence-avatar-active-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background-color: #22c55e;
+  border-width: 2px;
+  border-style: solid;
+}
+
+.merak-presence-overflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 24px;
+  margin-left: -6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+@media (max-width: 639px) {
+  .merak-presence-writing {
+    max-width: 132px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+}

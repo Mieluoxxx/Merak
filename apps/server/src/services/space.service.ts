@@ -537,6 +537,8 @@ export function createSpaceService(deps: SpaceServiceDeps): SpaceService {
           ),
         );
 
+      realtime.updateUserSpaceRole?.(targetUserId, spaceId, input.role);
+
       const memberIds = await getSpaceMemberUserIds(db, spaceId);
       realtime.publish(
         {

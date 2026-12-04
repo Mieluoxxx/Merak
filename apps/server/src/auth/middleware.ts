@@ -131,6 +131,31 @@ export async function assertSpaceRole(
   return { space: match.space, role };
 }
 
+export async function isMcpTokenActive(db: MerakDb, ctx: AuthContext): Promise<boolean> {
+  if (ctx.authType !== "mcp-token") {
+    return true;
+  }
+  if (!ctx.tokenId) {
+    return false;
+  }
+  const rows = await db
+    .select({ expiresAt: schema.mcpTokens.expiresAt })
+    .from(schema.mcpTokens)
+    .where(eq(schema.mcpTokens.id, ctx.tokenId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) {
+    return false;
+  }
+  if (row.expiresAt !== null) {
+    const expMs = Date.parse(row.expiresAt);
+    if (Number.isNaN(expMs) || expMs <= Date.now()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function extractBearerToken(headers: Headers): string | null {
   const header = headers.get("authorization");
   if (!header) return null;
@@ -141,22 +166,45 @@ function extractBearerToken(headers: Headers): string | null {
 export async function resolveAuthFromHeaders(
   headers: Headers,
   deps: AuthMiddlewareDeps,
-  opts?: { queryToken?: string | null; wsTicket?: string | null },
+  opts?: {
+    queryToken?: string | null;
+    wsTicket?: string | null;
+    allowCookieSession?: boolean;
+  },
 ): Promise<AuthContext | null> {
-  const bearerToken = extractBearerToken(headers);
-  if (bearerToken) {
-    if (bearerToken.startsWith("mrk_")) {
+  // Never fall back to browser session cookies when an explicit Authorization header or query credential was supplied.
+  const rawAuthHeader = headers.get("authorization");
+  if (rawAuthHeader !== null) {
+    const bearerToken = extractBearerToken(headers);
+    if (bearerToken && bearerToken.startsWith("mrk_")) {
       return deps.mcpTokens.verifyRawToken(bearerToken);
     }
     return null;
   }
 
-  if (opts?.wsTicket && opts.wsTicket.startsWith("wst_")) {
-    return verifyWsTicket(opts.wsTicket);
+  if (opts?.wsTicket !== undefined && opts.wsTicket !== null) {
+    if (!opts.wsTicket.startsWith("wst_")) {
+      return null;
+    }
+    const ticketCtx = verifyWsTicket(opts.wsTicket);
+    if (!ticketCtx) {
+      return null;
+    }
+    if (ticketCtx.authType === "mcp-token" && !(await isMcpTokenActive(deps.db, ticketCtx))) {
+      return null;
+    }
+    return ticketCtx;
   }
 
-  if (opts?.queryToken && opts.queryToken.startsWith("mrk_")) {
+  if (opts?.queryToken !== undefined && opts.queryToken !== null) {
+    if (!opts.queryToken.startsWith("mrk_")) {
+      return null;
+    }
     return deps.mcpTokens.verifyRawToken(opts.queryToken);
+  }
+
+  if (opts?.allowCookieSession === false) {
+    return null;
   }
 
   const sessionResult = await deps.auth.api.getSession({ headers });

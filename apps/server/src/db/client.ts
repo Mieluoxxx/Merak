@@ -213,6 +213,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       sort_order TEXT NOT NULL DEFAULT 'i',
       content TEXT NOT NULL DEFAULT '',
       version INTEGER NOT NULL DEFAULT 1,
+      collab_generation INTEGER NOT NULL DEFAULT 1,
+      collab_projected_seq INTEGER NOT NULL DEFAULT 0,
       is_locked INTEGER NOT NULL DEFAULT 0,
       appearance_json TEXT NOT NULL DEFAULT '{}',
       properties_json TEXT NOT NULL DEFAULT '{}',
@@ -337,6 +339,26 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
     CREATE INDEX IF NOT EXISTS comment_messages_thread_idx
       ON comment_messages(thread_id, created_at);
 
+    CREATE TABLE IF NOT EXISTS node_yjs_snapshots (
+      node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+      collab_generation INTEGER NOT NULL DEFAULT 1,
+      last_update_id INTEGER NOT NULL DEFAULT 0,
+      state BLOB NOT NULL,
+      state_vector BLOB NOT NULL,
+      base_version INTEGER NOT NULL DEFAULT 1,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS node_yjs_updates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+      collab_generation INTEGER NOT NULL DEFAULT 1,
+      update_data BLOB NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
@@ -411,6 +433,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       ),
     );
     const missingColumns: Array<[string, string]> = [
+      ["collab_generation", "ALTER TABLE nodes ADD COLUMN collab_generation INTEGER NOT NULL DEFAULT 1"],
+      ["collab_projected_seq", "ALTER TABLE nodes ADD COLUMN collab_projected_seq INTEGER NOT NULL DEFAULT 0"],
       ["is_locked", "ALTER TABLE nodes ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0"],
       ["appearance_json", "ALTER TABLE nodes ADD COLUMN appearance_json TEXT NOT NULL DEFAULT '{}'"],
       ["properties_json", "ALTER TABLE nodes ADD COLUMN properties_json TEXT NOT NULL DEFAULT '{}'"],
@@ -422,6 +446,31 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
         conn.exec(ddl);
       }
     }
+
+    const snapCols = new Set(
+      (conn.prepare("PRAGMA table_info(node_yjs_snapshots)").all() as Array<{ name: string }>).map(
+        (col) => col.name,
+      ),
+    );
+    if (!snapCols.has("collab_generation")) {
+      conn.exec("ALTER TABLE node_yjs_snapshots ADD COLUMN collab_generation INTEGER NOT NULL DEFAULT 1");
+    }
+    if (!snapCols.has("last_update_id")) {
+      conn.exec("ALTER TABLE node_yjs_snapshots ADD COLUMN last_update_id INTEGER NOT NULL DEFAULT 0");
+    }
+
+    const updCols = new Set(
+      (conn.prepare("PRAGMA table_info(node_yjs_updates)").all() as Array<{ name: string }>).map(
+        (col) => col.name,
+      ),
+    );
+    if (!updCols.has("collab_generation")) {
+      conn.exec("ALTER TABLE node_yjs_updates ADD COLUMN collab_generation INTEGER NOT NULL DEFAULT 1");
+    }
+    conn.exec(`
+      CREATE INDEX IF NOT EXISTS node_yjs_updates_node_gen_idx
+        ON node_yjs_updates(node_id, collab_generation, id);
+    `);
   }
 
   const revColumns = new Set(
@@ -636,6 +685,8 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           sort_order TEXT NOT NULL DEFAULT 'i',
           content TEXT NOT NULL DEFAULT '',
           version INTEGER NOT NULL DEFAULT 1,
+          collab_generation INTEGER NOT NULL DEFAULT 1,
+          collab_projected_seq INTEGER NOT NULL DEFAULT 0,
           is_locked BOOLEAN NOT NULL DEFAULT FALSE,
           appearance_json TEXT NOT NULL DEFAULT '{}',
           properties_json TEXT NOT NULL DEFAULT '{}',
@@ -750,6 +801,47 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
 
         CREATE INDEX IF NOT EXISTS comment_messages_thread_idx
           ON comment_messages(thread_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS node_yjs_snapshots (
+          node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+          collab_generation INTEGER NOT NULL DEFAULT 1,
+          last_update_id INTEGER NOT NULL DEFAULT 0,
+          state BYTEA NOT NULL,
+          state_vector BYTEA NOT NULL,
+          base_version INTEGER NOT NULL DEFAULT 1,
+          updated_by TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+        );
+
+        CREATE TABLE IF NOT EXISTS node_yjs_updates (
+          id SERIAL PRIMARY KEY,
+          node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+          collab_generation INTEGER NOT NULL DEFAULT 1,
+          update_data BYTEA NOT NULL,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+        );
+
+        ALTER TABLE nodes ADD COLUMN IF NOT EXISTS collab_generation INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE nodes ADD COLUMN IF NOT EXISTS collab_projected_seq INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE node_yjs_snapshots ADD COLUMN IF NOT EXISTS collab_generation INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE node_yjs_snapshots ADD COLUMN IF NOT EXISTS last_update_id INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE node_yjs_updates ADD COLUMN IF NOT EXISTS collab_generation INTEGER NOT NULL DEFAULT 1;
+
+        CREATE INDEX IF NOT EXISTS node_yjs_updates_node_gen_idx
+          ON node_yjs_updates(node_id, collab_generation, id);
+
+        ALTER TABLE node_yjs_snapshots ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE node_yjs_updates ENABLE ROW LEVEL SECURITY;
+
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+            REVOKE ALL ON TABLE node_yjs_snapshots, node_yjs_updates FROM anon, authenticated;
+          END IF;
+        EXCEPTION WHEN insufficient_privilege THEN
+          NULL;
+        END $$;
 
         CREATE TABLE IF NOT EXISTS nodes_search (
           node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,

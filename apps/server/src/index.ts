@@ -7,6 +7,7 @@ await ensureDatabaseReady();
 const { app, nodeWs, services } = createServerApp();
 await services.search.ensureReady?.();
 services.backups.startScheduler();
+services.collab.startCompactionScheduler();
 
 const server = serve(
   {
@@ -42,6 +43,7 @@ function gracefulShutdown(signal: string): void {
   shuttingDown = true;
   console.log(`[merak:server] received ${signal}, shutting down...`);
   services.backups.stopScheduler();
+  services.collab.stopCompactionScheduler();
 
   const closable = server as unknown as ConnectionClosable;
 

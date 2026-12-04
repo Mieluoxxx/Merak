@@ -1,4 +1,11 @@
-import { API_ROUTES, type NodeDetailDto, type NodeType, type SpaceDto } from "@merak/shared";
+import {
+  API_ROUTES,
+  type CollabPeerPresence,
+  type NodeDetailDto,
+  type NodeType,
+  type SpaceDto,
+  type WsServerEvent,
+} from "@merak/shared";
 import {
   Badge,
   Button,
@@ -37,6 +44,7 @@ import { AdminAccessPanel } from "../features/auth/AdminAccessPanel.js";
 import { McpTokensPanel } from "../features/auth/McpTokensPanel.js";
 import { MediaGalleryView } from "../features/gallery/MediaGalleryView.js";
 import { CommandPalette } from "../features/search/CommandPalette.js";
+import { getCollabColorForUser } from "../lib/collab-provider.js";
 import {
   API_BASE_URL,
   EXPLICIT_WS_URL,
@@ -44,8 +52,10 @@ import {
 } from "../lib/runtime-config.js";
 import {
   useWorkspaceRealtime,
+  WorkspaceRealtimeContext,
   type EditingSessionContext,
 } from "../lib/ws.js";
+import { CollabPresenceBar } from "./CollabPresenceBar.js";
 import { Sidebar } from "./Sidebar.js";
 import { StaleConflictBanner } from "./StaleConflictBanner.js";
 import "./workbench-responsive.css";
@@ -68,6 +78,14 @@ export interface WorkbenchLayoutProps {
   /** Active editing state forwarded into realtime conflict detection. */
   editingContext?: EditingSessionContext;
   onReloadRemoteNode?: (nodeId: string) => void | Promise<void>;
+  onCollabReset?: (
+    nodeId: string,
+    event: Extract<WsServerEvent, { type: "collab.sync.reset" }>,
+  ) => void;
+  /** Optional ref populated with a callback to report live editing activity for non-doc editors or title edits. */
+  reportPresenceActivityRef?: React.MutableRefObject<
+    ((nodeId: string, state: "viewing" | "editing") => void) | null
+  >;
   /** Enable or disable WebSocket live sync & agent bridge. */
   realtimeEnabled?: boolean;
   agentBridgeEnabled?: boolean;
@@ -232,6 +250,8 @@ export function WorkbenchLayout({
   onThemeChange,
   editingContext,
   onReloadRemoteNode,
+  onCollabReset,
+  reportPresenceActivityRef,
   realtimeEnabled = true,
   agentBridgeEnabled = true,
   headerTitle,
@@ -553,11 +573,127 @@ export function WorkbenchLayout({
         }
       : undefined,
     editingNodeId: editingContext?.editingNodeId ?? selectedNodeId,
+    editingNodeType: editingContext?.editingNodeType ?? null,
     localVersion: editingContext?.localVersion ?? null,
     isDirty: editingContext?.isDirty ?? false,
     currentUserId: editingContext?.currentUserId ?? null,
+    currentUserName: editingContext?.currentUserName ?? null,
+    currentUserEmail: editingContext?.currentUserEmail ?? null,
     onReloadNode: onReloadRemoteNode,
+    onCollabReset,
   });
+
+  if (reportPresenceActivityRef) {
+    reportPresenceActivityRef.current = realtime.reportPresenceActivity;
+  }
+
+  const activeCollabNodeId =
+    activeView === "workspace" ? (editingContext?.editingNodeId ?? selectedNodeId) : null;
+  const activeCollabNodeType = editingContext?.editingNodeType ?? null;
+  const currentUserId = editingContext?.currentUserId ?? null;
+  const currentUserName =
+    editingContext?.currentUserName ?? meQuery.data?.name ?? null;
+  const currentUserEmail =
+    editingContext?.currentUserEmail ?? meQuery.data?.email ?? null;
+
+  // Non-doc assets (HTML, Excalidraw, Canvas, Folder) still join the node room for live header presence & typing status.
+  useEffect(() => {
+    const client = realtime.wsClient;
+    if (
+      !client ||
+      !activeCollabNodeId ||
+      activeCollabNodeType === "doc" ||
+      realtime.connectionState !== "open"
+    ) {
+      return;
+    }
+
+    const color = currentUserId ? getCollabColorForUser(currentUserId) : undefined;
+    client.sendMessage({
+      type: "collab.join",
+      nodeId: activeCollabNodeId,
+      ...(color ? { color } : {}),
+    });
+
+    const handlePageHide = () => {
+      client.sendMessage({ type: "collab.leave", nodeId: activeCollabNodeId });
+    };
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      client.sendMessage({ type: "collab.leave", nodeId: activeCollabNodeId });
+    };
+  }, [
+    realtime.wsClient,
+    realtime.connectionState,
+    activeCollabNodeId,
+    activeCollabNodeType,
+    currentUserId,
+  ]);
+
+  const stableCurrentUser = useMemo(
+    () =>
+      currentUserId
+        ? {
+            id: currentUserId,
+            name: currentUserName || currentUserEmail?.split("@")[0] || "Collaborator",
+            email: currentUserEmail ?? undefined,
+          }
+        : null,
+    [currentUserId, currentUserName, currentUserEmail],
+  );
+
+  const realtimeContextValue = useMemo(
+    () => ({
+      wsClient: realtime.wsClient,
+      connectionState: realtime.connectionState,
+      currentUser: stableCurrentUser,
+      activeNodeId: activeCollabNodeId,
+      activeNodePeers: realtime.activeNodePeers,
+      reportPresenceActivity: realtime.reportPresenceActivity,
+      requestNodeResync: (nodeId: string) => {
+        if (onCollabReset) {
+          onCollabReset(nodeId, {
+            type: "collab.sync.reset",
+            nodeId,
+            spaceId: activeSpaceId ?? "",
+            version: 1,
+            collabGeneration: 1,
+            actorId: currentUserId ?? "",
+          });
+          return;
+        }
+        void onReloadRemoteNode?.(nodeId);
+      },
+    }),
+    [
+      realtime.wsClient,
+      realtime.connectionState,
+      stableCurrentUser,
+      activeCollabNodeId,
+      activeSpaceId,
+      currentUserId,
+      realtime.activeNodePeers,
+      realtime.reportPresenceActivity,
+      onCollabReset,
+      onReloadRemoteNode,
+    ],
+  );
+
+  const handleJumpToPeerCursor = useCallback((peer: CollabPeerPresence) => {
+    if (peer.actorType === "agent") return;
+    const escapedId =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(peer.userId)
+        : peer.userId.replace(/"/g, '\\"');
+    const cursorEl = document.querySelector<HTMLElement>(
+      `[data-collab-user-id="${escapedId}"]`,
+    );
+    if (cursorEl) {
+      cursorEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, []);
 
   const createQuickNodeMutation = useMutation({
     mutationFn: createNode,
@@ -726,6 +862,14 @@ export function WorkbenchLayout({
             </div>
 
             <Inline gap="xs" xstyle={styles.headerActionsWrap}>
+              {activeView === "workspace" && activeCollabNodeId ? (
+                <CollabPresenceBar
+                  peers={realtime.activeNodePeers}
+                  currentUserId={currentUserId}
+                  onSelectPeer={handleJumpToPeerCursor}
+                />
+              ) : null}
+
               {headerActions}
 
               <Button
@@ -795,19 +939,21 @@ export function WorkbenchLayout({
           />
 
           <main {...mainProps} className={mainClassName}>
-            {activeView === "gallery" ? (
-              <MediaGalleryView
-                spaces={spaces}
-                defaultSpaceId={activeSpaceId}
-                onOpenNode={(nodeId) => selectNode(nodeId)}
-              />
-            ) : activeView === "mcp-tokens" ? (
-              <McpTokensPanel spaces={spaces} />
-            ) : activeView === "admin" ? (
-              <AdminAccessPanel />
-            ) : (
-              children
-            )}
+            <WorkspaceRealtimeContext.Provider value={realtimeContextValue}>
+              {activeView === "gallery" ? (
+                <MediaGalleryView
+                  spaces={spaces}
+                  defaultSpaceId={activeSpaceId}
+                  onOpenNode={(nodeId) => selectNode(nodeId)}
+                />
+              ) : activeView === "mcp-tokens" ? (
+                <McpTokensPanel spaces={spaces} />
+              ) : activeView === "admin" ? (
+                <AdminAccessPanel />
+              ) : (
+                children
+              )}
+            </WorkspaceRealtimeContext.Provider>
           </main>
         </div>
       </div>

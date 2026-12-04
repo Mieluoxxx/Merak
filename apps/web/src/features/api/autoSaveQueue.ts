@@ -3,6 +3,9 @@ import type { NodeDetailDto, UpdateNodeInput } from "@merak/shared";
 export interface NodePatchPayload {
   content?: string;
   title?: string;
+  collabSync?: boolean;
+  collabGeneration?: number;
+  collabSeq?: number;
 }
 
 export interface NodeSaveState {
@@ -24,7 +27,9 @@ export interface NodeSaveQueueDeps {
 }
 
 interface NodeSlot {
-  queued: NodePatchPayload | null;
+  // Keep metadata/title patches separate from CRDT content projections so collabSync stays strictly content-only.
+  queuedRegular: NodePatchPayload | null;
+  queuedCollab: NodePatchPayload | null;
   queuedKeepalive: boolean;
   inFlight: Promise<void> | null;
 }
@@ -39,7 +44,7 @@ export interface NodeSaveQueue {
   flush: (nodeId?: string, options?: { keepalive?: boolean }) => Promise<void>;
 }
 
-function mergePatch(
+function mergeRegularPatch(
   base: NodePatchPayload | null,
   incoming: NodePatchPayload,
 ): NodePatchPayload {
@@ -53,17 +58,44 @@ function mergePatch(
   return next;
 }
 
+function mergeCollabPatch(
+  base: NodePatchPayload | null,
+  incoming: NodePatchPayload,
+): NodePatchPayload {
+  if (!base) return { ...incoming, collabSync: true };
+  const baseGen = base.collabGeneration ?? 0;
+  const inGen = incoming.collabGeneration ?? baseGen;
+  if (inGen < baseGen) return base;
+  if (inGen === baseGen && (incoming.collabSeq ?? 0) < (base.collabSeq ?? 0)) {
+    return base;
+  }
+  return {
+    content: incoming.content ?? base.content,
+    collabSync: true,
+    collabGeneration: inGen || undefined,
+    collabSeq: Math.max(base.collabSeq ?? 0, incoming.collabSeq ?? 0),
+  };
+}
+
 export function createNodeSaveQueue(deps: NodeSaveQueueDeps): NodeSaveQueue {
   const slots = new Map<string, NodeSlot>();
 
   const getSlot = (nodeId: string): NodeSlot => {
     let slot = slots.get(nodeId);
     if (!slot) {
-      slot = { queued: null, queuedKeepalive: false, inFlight: null };
+      slot = {
+        queuedRegular: null,
+        queuedCollab: null,
+        queuedKeepalive: false,
+        inFlight: null,
+      };
       slots.set(nodeId, slot);
     }
     return slot;
   };
+
+  const hasQueued = (slot: NodeSlot): boolean =>
+    slot.queuedRegular !== null || slot.queuedCollab !== null;
 
   const notifyState = (
     nodeId: string,
@@ -72,7 +104,7 @@ export function createNodeSaveQueue(deps: NodeSaveQueueDeps): NodeSaveQueue {
   ) => {
     deps.onStateChange?.(nodeId, {
       inFlight: slot.inFlight !== null,
-      hasQueued: slot.queued !== null,
+      hasQueued: hasQueued(slot),
       lastOutcome,
     });
   };
@@ -85,17 +117,35 @@ export function createNodeSaveQueue(deps: NodeSaveQueueDeps): NodeSaveQueue {
     let lastOutcome: "saved" | "error" | null = null;
 
     const drainPromise = (async () => {
-      while (slot.queued !== null) {
-        const batch = slot.queued;
+      while (hasQueued(slot)) {
         const keepalive = slot.queuedKeepalive;
-        slot.queued = null;
-        slot.queuedKeepalive = false;
+        let batch: NodePatchPayload;
+        if (slot.queuedRegular !== null) {
+          batch = slot.queuedRegular;
+          slot.queuedRegular = null;
+        } else {
+          batch = slot.queuedCollab!;
+          slot.queuedCollab = null;
+        }
+        if (!hasQueued(slot)) {
+          slot.queuedKeepalive = false;
+        }
         notifyState(nodeId, slot);
 
-        const expectedVersion = deps.getExpectedVersion(nodeId);
+        const isCollab = batch.collabSync === true && batch.title === undefined;
+        const expectedVersion = isCollab ? undefined : deps.getExpectedVersion(nodeId);
         const requestBody: UpdateNodeInput = {
           ...(batch.content !== undefined ? { content: batch.content } : {}),
           ...(batch.title !== undefined ? { title: batch.title } : {}),
+          ...(isCollab
+            ? {
+                collabSync: true,
+                ...(batch.collabGeneration !== undefined
+                  ? { collabGeneration: batch.collabGeneration }
+                  : {}),
+                ...(batch.collabSeq !== undefined ? { collabSeq: batch.collabSeq } : {}),
+              }
+            : {}),
           ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         };
 
@@ -114,7 +164,7 @@ export function createNodeSaveQueue(deps: NodeSaveQueueDeps): NodeSaveQueue {
       }
     })().finally(() => {
       slot.inFlight = null;
-      if (slot.queued === null) {
+      if (!hasQueued(slot)) {
         slots.delete(nodeId);
         notifyState(nodeId, slot, lastOutcome);
       } else {
@@ -130,11 +180,24 @@ export function createNodeSaveQueue(deps: NodeSaveQueueDeps): NodeSaveQueue {
 
   return {
     enqueue(nodeId, patch, options) {
-      if (patch.content === undefined && patch.title === undefined) {
-        return getSlot(nodeId).inFlight ?? Promise.resolve();
-      }
       const slot = getSlot(nodeId);
-      slot.queued = mergePatch(slot.queued, patch);
+      if (patch.collabSync && patch.title === undefined) {
+        slot.queuedCollab = mergeCollabPatch(slot.queuedCollab, patch);
+      } else {
+        // Split mixed patches so title/metadata writes never collide with content-only CRDT projections.
+        const { collabSync, collabGeneration, collabSeq, ...rest } = patch;
+        if (collabSync && rest.content !== undefined && rest.title !== undefined) {
+          slot.queuedRegular = mergeRegularPatch(slot.queuedRegular, { title: rest.title });
+          slot.queuedCollab = mergeCollabPatch(slot.queuedCollab, {
+            content: rest.content,
+            collabSync: true,
+            collabGeneration,
+            collabSeq,
+          });
+        } else {
+          slot.queuedRegular = mergeRegularPatch(slot.queuedRegular, rest);
+        }
+      }
       if (options?.keepalive) {
         slot.queuedKeepalive = true;
       }
@@ -144,30 +207,37 @@ export function createNodeSaveQueue(deps: NodeSaveQueueDeps): NodeSaveQueue {
 
     isBusy(nodeId) {
       const slot = slots.get(nodeId);
-      return Boolean(slot && (slot.inFlight !== null || slot.queued !== null));
+      return Boolean(slot && (slot.inFlight !== null || hasQueued(slot)));
     },
 
     async flush(nodeId, options) {
       if (nodeId) {
         const slot = slots.get(nodeId);
         if (!slot) return;
-        if (options?.keepalive && slot.queued) {
-          slot.queuedKeepalive = true;
-        }
-        await (slot.inFlight ?? Promise.resolve());
-        return;
-      }
-
-      const pending: Promise<void>[] = [];
-      for (const slot of slots.values()) {
-        if (options?.keepalive && slot.queued) {
+        if (options?.keepalive) {
           slot.queuedKeepalive = true;
         }
         if (slot.inFlight) {
-          pending.push(slot.inFlight);
+          await slot.inFlight;
+        } else if (hasQueued(slot)) {
+          await startDrain(nodeId, slot);
         }
+        return;
       }
-      await Promise.all(pending);
+
+      const targets = Array.from(slots.entries());
+      await Promise.all(
+        targets.map(async ([id, slot]) => {
+          if (options?.keepalive) {
+            slot.queuedKeepalive = true;
+          }
+          if (slot.inFlight) {
+            await slot.inFlight;
+          } else if (hasQueued(slot)) {
+            await startDrain(id, slot);
+          }
+        }),
+      );
     },
   };
 }

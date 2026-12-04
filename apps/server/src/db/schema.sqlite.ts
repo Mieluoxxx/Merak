@@ -169,6 +169,8 @@ export const nodes = sqliteTable(
     sortOrder: text("sort_order").notNull().default("i"),
     content: text("content").notNull().default(""),
     version: integer("version").notNull().default(1),
+    collabGeneration: integer("collab_generation").notNull().default(1),
+    collabProjectedSeq: integer("collab_projected_seq").notNull().default(0),
     isLocked: integer("is_locked", { mode: "boolean" }).notNull().default(false),
     appearanceJson: text("appearance_json").notNull().default("{}"),
     propertiesJson: text("properties_json").notNull().default("{}"),
@@ -344,5 +346,41 @@ export const commentMessages = sqliteTable(
   },
   (table) => [
     index("comment_messages_thread_idx").on(table.threadId, table.createdAt),
+  ],
+);
+
+// --- CRDT (Yjs) Realtime Collaboration Persistence ---
+
+export const nodeYjsSnapshots = sqliteTable("node_yjs_snapshots", {
+  nodeId: text("node_id")
+    .primaryKey()
+    .references(() => nodes.id, { onDelete: "cascade" }),
+  collabGeneration: integer("collab_generation").notNull().default(1),
+  lastUpdateId: integer("last_update_id").notNull().default(0),
+  state: blob("state", { mode: "buffer" }).notNull(),
+  stateVector: blob("state_vector", { mode: "buffer" }).notNull(),
+  baseVersion: integer("base_version").notNull().default(1),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: text("updated_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const nodeYjsUpdates = sqliteTable(
+  "node_yjs_updates",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => nodes.id, { onDelete: "cascade" }),
+    collabGeneration: integer("collab_generation").notNull().default(1),
+    updateData: blob("update_data", { mode: "buffer" }).notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [
+    index("node_yjs_updates_node_gen_idx").on(table.nodeId, table.collabGeneration, table.id),
   ],
 );

@@ -1,3 +1,4 @@
+import type { CollabService } from "../collab/index.js";
 import type {
   AddSpaceMemberInput,
   AdminSettingsDto,
@@ -33,6 +34,7 @@ import type {
   SearchResultDto,
   SpaceDto,
   SpaceMemberDto,
+  SpaceMemberRole,
   SpaceVisibility,
   TextEditOp,
   UpdateCommentMessageInput,
@@ -53,6 +55,7 @@ export interface AuthContext {
   actorType: "human" | "agent";
   tokenId?: string;
   tokenName?: string;
+  tokenExpiresAt?: string | null;
   tokenScopes?: {
     spaceIds: string[] | "*";
     permission: McpPermission;
@@ -281,11 +284,15 @@ export interface BackupService {
 export interface RealtimeBroadcaster {
   publish(event: WsServerEvent, opts?: { targetUserIds?: string[] }): void;
   revokeSpaceSubscription?(userId: string, spaceId: string): void;
+  updateUserSpaceRole?(userId: string, spaceId: string, role: SpaceMemberRole): void;
+  revokeMcpToken?(tokenId: string): void;
+  pulseAgentPresence?(nodeId: string, spaceId: string, ctx: AuthContext): void;
 }
 
 export interface AppServices {
   admin: AdminService;
   backups: BackupService;
+  collab: CollabService;
   spaces: SpaceService;
   nodes: NodeService;
   comments: CommentService;

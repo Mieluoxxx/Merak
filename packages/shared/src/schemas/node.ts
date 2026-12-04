@@ -120,6 +120,9 @@ export const updateNodeInputSchema = z.object({
   properties: nodePropertiesSchema.optional(),
   propertiesPatch: nodePropertiesPatchSchema.optional(),
   expectedVersion: z.number().int().positive().optional(),
+  collabSync: z.boolean().optional(),
+  collabGeneration: z.number().int().positive().optional(),
+  collabSeq: z.number().int().nonnegative().optional(),
 });
 export type UpdateNodeInput = z.infer<typeof updateNodeInputSchema>;
 
