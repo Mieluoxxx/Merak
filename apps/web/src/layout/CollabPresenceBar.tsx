@@ -2,7 +2,7 @@ import type { CollabPeerPresence } from "@merak/shared";
 import { colors } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { Bot } from "lucide-react";
-import { useMemo, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import "./collab-presence.css";
 
 export interface CollabPresenceBarProps {
@@ -49,7 +49,7 @@ function formatWritingSummary(editingPeers: readonly CollabPeerPresence[]): stri
   return `${editingPeers[0]!.name}, ${editingPeers[1]!.name} +${editingPeers.length - 2} writing…`;
 }
 
-export function CollabPresenceBar({
+export const CollabPresenceBar = memo(function CollabPresenceBar({
   peers,
   currentUserId,
   onSelectPeer,
@@ -191,4 +191,4 @@ export function CollabPresenceBar({
       </div>
     </div>
   );
-}
+});

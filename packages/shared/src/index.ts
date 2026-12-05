@@ -1,3 +1,4 @@
+export * from "./collab/binary-protocol.js";
 export * from "./contracts/api.js";
 export * from "./contracts/editor.js";
 export * from "./layout/graph-layout.js";

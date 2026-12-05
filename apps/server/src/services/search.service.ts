@@ -171,9 +171,18 @@ function createSqliteSearchService(
     !existingFts?.sql ||
     !existingFts.sql.toLowerCase().includes("trigram") ||
     existingFts.sql.toLowerCase().includes("org_id");
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS nodes_fts_map (
+      node_id TEXT PRIMARY KEY,
+      fts_rowid INTEGER NOT NULL UNIQUE
+    );
+  `);
+
   if (needsRebuild) {
     sqlite.exec(`
       DROP TABLE IF EXISTS nodes_fts;
+      DELETE FROM nodes_fts_map;
       CREATE VIRTUAL TABLE nodes_fts USING fts5(
         node_id UNINDEXED,
         space_id UNINDEXED,
@@ -207,26 +216,101 @@ function createSqliteSearchService(
       const backfillStmt = sqlite.prepare(
         "INSERT INTO nodes_fts (node_id, space_id, type, title, body) VALUES (?, ?, ?, ?, ?)",
       );
+      const backfillMapStmt = sqlite.prepare(
+        "INSERT OR REPLACE INTO nodes_fts_map (node_id, fts_rowid) VALUES (?, ?)",
+      );
       const backfillTx = sqlite.transaction(() => {
         for (const n of existingNodes) {
           const props = parsePropertiesJson(n.propertiesJson);
-          backfillStmt.run(
+          const info = backfillStmt.run(
             n.id,
             n.spaceId,
             n.type,
             n.title,
             buildIndexedBody(n.type, n.content, props),
           );
+          backfillMapStmt.run(n.id, Number(info.lastInsertRowid));
         }
       });
       backfillTx();
     }
+  } else {
+    // Backfill rowid map once for databases created before nodes_fts_map existed so deletes use O(log N) rowid lookup.
+    const mapRow = sqlite.prepare("SELECT 1 FROM nodes_fts_map LIMIT 1").get();
+    if (!mapRow) {
+      const ftsRow = sqlite.prepare("SELECT 1 FROM nodes_fts LIMIT 1").get();
+      if (ftsRow) {
+        const syncMapTx = sqlite.transaction(() => {
+          sqlite
+            .prepare(
+              "INSERT OR REPLACE INTO nodes_fts_map (node_id, fts_rowid) SELECT node_id, rowid FROM nodes_fts",
+            )
+            .run();
+        });
+        syncMapTx();
+      }
+    }
   }
 
-  const deleteStmt = sqlite.prepare("DELETE FROM nodes_fts WHERE node_id = ?");
+  const selectMapStmt = sqlite.prepare("SELECT fts_rowid AS ftsRowid FROM nodes_fts_map WHERE node_id = ?");
+  const deleteByRowidStmt = sqlite.prepare("DELETE FROM nodes_fts WHERE rowid = ?");
+  const deleteMapStmt = sqlite.prepare("DELETE FROM nodes_fts_map WHERE node_id = ?");
   const insertStmt = sqlite.prepare(
     "INSERT INTO nodes_fts (node_id, space_id, type, title, body) VALUES (?, ?, ?, ?, ?)",
   );
+  const upsertMapStmt = sqlite.prepare(
+    "INSERT OR REPLACE INTO nodes_fts_map (node_id, fts_rowid) VALUES (?, ?)",
+  );
+
+  type SearchIndexNode = Parameters<SearchService["indexNode"]>[0];
+  const pendingIndexNodes = new Map<string, SearchIndexNode>();
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  const FTS_BATCH_DEBOUNCE_MS = 1500;
+
+  function upsertOneInTx(node: SearchIndexNode): void {
+    const body = buildIndexedBody(node.type, node.content, node.properties);
+    const existing = selectMapStmt.get(node.id) as { ftsRowid: number } | undefined;
+    if (existing) {
+      deleteByRowidStmt.run(existing.ftsRowid);
+    }
+    const info = insertStmt.run(
+      node.id,
+      node.spaceId,
+      node.type,
+      node.title,
+      body,
+    );
+    upsertMapStmt.run(node.id, Number(info.lastInsertRowid));
+  }
+
+  const indexSingleTx = sqlite.transaction((node: SearchIndexNode) => {
+    upsertOneInTx(node);
+  });
+
+  const indexBatchTx = sqlite.transaction((nodes: SearchIndexNode[]) => {
+    for (const node of nodes) {
+      upsertOneInTx(node);
+    }
+  });
+
+  const removeSingleTx = sqlite.transaction((nodeId: string) => {
+    const existing = selectMapStmt.get(nodeId) as { ftsRowid: number } | undefined;
+    if (existing) {
+      deleteByRowidStmt.run(existing.ftsRowid);
+      deleteMapStmt.run(nodeId);
+    }
+  });
+
+  function flushPendingSync(): void {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (pendingIndexNodes.size === 0) return;
+    const batch = Array.from(pendingIndexNodes.values());
+    pendingIndexNodes.clear();
+    indexBatchTx(batch);
+  }
 
   function buildNodePaths(spaceIds: string[]): Map<string, string> {
     if (spaceIds.length === 0) return new Map();
@@ -241,19 +325,32 @@ function createSqliteSearchService(
 
   return {
     indexNode(node): void {
-      const body = buildIndexedBody(node.type, node.content, node.properties);
-      deleteStmt.run(node.id);
-      insertStmt.run(
-        node.id,
-        node.spaceId,
-        node.type,
-        node.title,
-        body,
-      );
+      pendingIndexNodes.delete(node.id);
+      indexSingleTx(node);
+    },
+
+    scheduleIndexNode(node): void {
+      pendingIndexNodes.set(node.id, node);
+      if (!flushTimer) {
+        flushTimer = setTimeout(() => {
+          flushTimer = null;
+          try {
+            flushPendingSync();
+          } catch (err) {
+            console.error("[merak:search] deferred FTS index flush failed:", err);
+          }
+        }, FTS_BATCH_DEBOUNCE_MS);
+        flushTimer.unref?.();
+      }
+    },
+
+    flushPending(): void {
+      flushPendingSync();
     },
 
     removeNode(nodeId): void {
-      deleteStmt.run(nodeId);
+      pendingIndexNodes.delete(nodeId);
+      removeSingleTx(nodeId);
     },
 
     async search(
@@ -261,6 +358,7 @@ function createSqliteSearchService(
       query: string,
       opts?: { spaceId?: string; types?: NodeType[]; limit?: number },
     ): Promise<SearchResultDto[]> {
+      flushPendingSync();
       const tokens = tokenizeSearchQuery(query);
       if (tokens.length === 0) {
         return [];
@@ -435,10 +533,66 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
     return buildNodePathsFromRows(res.rows);
   }
 
+  type PgSearchIndexNode = Parameters<SearchService["indexNode"]>[0];
+  const pendingPgNodes = new Map<string, PgSearchIndexNode>();
+  let pgFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let pgFlushInFlight: Promise<void> | null = null;
+  const PG_BATCH_DEBOUNCE_MS = 1500;
+
+  async function flushPgPending(): Promise<void> {
+    if (pgFlushTimer) {
+      clearTimeout(pgFlushTimer);
+      pgFlushTimer = null;
+    }
+    if (pgFlushInFlight) {
+      await pgFlushInFlight;
+    }
+    if (pendingPgNodes.size === 0) return;
+
+    const batch = Array.from(pendingPgNodes.values());
+    pendingPgNodes.clear();
+
+    const ids: string[] = [];
+    const spaceIds: string[] = [];
+    const types: string[] = [];
+    const titles: string[] = [];
+    const bodies: string[] = [];
+    for (const node of batch) {
+      ids.push(node.id);
+      spaceIds.push(node.spaceId);
+      types.push(node.type);
+      titles.push(node.title);
+      bodies.push(buildIndexedBody(node.type, node.content, node.properties));
+    }
+
+    const run = pool
+      .query(
+        `INSERT INTO nodes_search (node_id, space_id, type, title, body)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+         ON CONFLICT (node_id) DO UPDATE SET
+           space_id = EXCLUDED.space_id,
+           type = EXCLUDED.type,
+           title = EXCLUDED.title,
+           body = EXCLUDED.body`,
+        [ids, spaceIds, types, titles, bodies],
+      )
+      .then(() => undefined);
+
+    pgFlushInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (pgFlushInFlight === run) {
+        pgFlushInFlight = null;
+      }
+    }
+  }
+
   return {
     ensureReady: ensureBackfilled,
 
     async indexNode(node): Promise<void> {
+      pendingPgNodes.delete(node.id);
       const body = buildIndexedBody(node.type, node.content, node.properties);
       await pool.query(
         `INSERT INTO nodes_search (node_id, space_id, type, title, body)
@@ -452,7 +606,25 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
       );
     },
 
+    scheduleIndexNode(node): void {
+      pendingPgNodes.set(node.id, node);
+      if (!pgFlushTimer) {
+        pgFlushTimer = setTimeout(() => {
+          pgFlushTimer = null;
+          void flushPgPending().catch((err) => {
+            console.error("[merak:search] deferred PG search index flush failed:", err);
+          });
+        }, PG_BATCH_DEBOUNCE_MS);
+        pgFlushTimer.unref?.();
+      }
+    },
+
+    async flushPending(): Promise<void> {
+      await flushPgPending();
+    },
+
     async removeNode(nodeId): Promise<void> {
+      pendingPgNodes.delete(nodeId);
       await pool.query("DELETE FROM nodes_search WHERE node_id = $1", [nodeId]);
     },
 
@@ -462,6 +634,7 @@ function createPostgresSearchService(pool: pg.Pool): SearchService {
       opts?: { spaceId?: string; types?: NodeType[]; limit?: number },
     ): Promise<SearchResultDto[]> {
       await ensureBackfilled();
+      await flushPgPending();
 
       const tokens = tokenizeSearchQuery(query);
       if (tokens.length === 0) {

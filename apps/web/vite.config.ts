@@ -20,6 +20,41 @@ export default defineConfig({
     }),
     react(),
   ],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|zustand)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: "vendor-query",
+              test: /[\\/]node_modules[\\/](@tanstack|zod)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-yjs",
+              test: /[\\/]node_modules[\\/](yjs|y-protocols|y-prosemirror|lib0)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-canvas",
+              test: /[\\/]node_modules[\\/](@xyflow|d3-)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: "vendor-codemirror",
+              test: /[\\/]node_modules[\\/](@codemirror|@lezer|codemirror)[\\/]/,
+              priority: 25,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

@@ -34,6 +34,8 @@ function isLocalPgHost(host: string | undefined): boolean {
 function buildPgPoolConfig(): pg.PoolConfig {
   const poolConfig: pg.PoolConfig = {
     max: env.DATABASE_POOL_MAX,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
   };
 
   let parsedHost: string | undefined;
@@ -100,7 +102,12 @@ if (dbDialect === "sqlite") {
   sqliteInstance = new Database(env.DB_PATH);
   sqliteInstance.pragma("busy_timeout = 5000");
   sqliteInstance.pragma("journal_mode = WAL");
+  sqliteInstance.pragma("synchronous = NORMAL");
   sqliteInstance.pragma("foreign_keys = ON");
+  sqliteInstance.pragma("cache_size = -65536");
+  sqliteInstance.pragma("mmap_size = 268435456");
+  sqliteInstance.pragma("temp_store = MEMORY");
+  sqliteInstance.pragma("journal_size_limit = 67108864");
 
   dbInstance = drizzleSqlite(sqliteInstance, { schema: sqliteSchema });
 } else {
@@ -231,6 +238,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       ON nodes(space_id, parent_id, sort_order);
     CREATE INDEX IF NOT EXISTS nodes_deleted_idx
       ON nodes(space_id, deleted_at);
+    CREATE INDEX IF NOT EXISTS nodes_parent_active_idx
+      ON nodes(parent_id, deleted_at);
 
     CREATE TABLE IF NOT EXISTS media (
       id TEXT PRIMARY KEY,
@@ -256,6 +265,9 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
       PRIMARY KEY (media_id, node_id)
     );
+
+    CREATE INDEX IF NOT EXISTS media_refs_node_idx
+      ON media_refs(node_id);
 
     CREATE TABLE IF NOT EXISTS mcp_tokens (
       id TEXT PRIMARY KEY,
@@ -309,6 +321,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
 
     CREATE UNIQUE INDEX IF NOT EXISTS node_revisions_node_ver_idx
       ON node_revisions(node_id, version);
+    CREATE INDEX IF NOT EXISTS node_revisions_sha_idx
+      ON node_revisions(content_sha256);
 
     CREATE TABLE IF NOT EXISTS comment_threads (
       id TEXT PRIMARY KEY,
@@ -562,6 +576,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
         ALTER TABLE node_revisions_cas RENAME TO node_revisions;
         CREATE UNIQUE INDEX IF NOT EXISTS node_revisions_node_ver_idx
           ON node_revisions(node_id, version);
+        CREATE INDEX IF NOT EXISTS node_revisions_sha_idx
+          ON node_revisions(content_sha256);
       `);
     });
     migrateCas();
@@ -703,6 +719,8 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           ON nodes(space_id, parent_id, sort_order);
         CREATE INDEX IF NOT EXISTS nodes_deleted_idx
           ON nodes(space_id, deleted_at);
+        CREATE INDEX IF NOT EXISTS nodes_parent_active_idx
+          ON nodes(parent_id) WHERE deleted_at IS NULL;
 
         CREATE TABLE IF NOT EXISTS revision_blobs (
           sha256 TEXT PRIMARY KEY,
@@ -732,6 +750,8 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
 
         CREATE UNIQUE INDEX IF NOT EXISTS node_revisions_node_ver_idx
           ON node_revisions(node_id, version);
+        CREATE INDEX IF NOT EXISTS node_revisions_sha_idx
+          ON node_revisions(content_sha256);
 
         CREATE TABLE IF NOT EXISTS media (
           id TEXT PRIMARY KEY,
@@ -757,6 +777,9 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
           PRIMARY KEY (media_id, node_id)
         );
+
+        CREATE INDEX IF NOT EXISTS media_refs_node_idx
+          ON media_refs(node_id);
 
         CREATE TABLE IF NOT EXISTS mcp_tokens (
           id TEXT PRIMARY KEY,

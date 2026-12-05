@@ -20,6 +20,7 @@ import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Menu, Search, SunMoon, Wifi, WifiOff, X } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -51,6 +52,7 @@ import {
   resolveWsBaseUrl,
 } from "../lib/runtime-config.js";
 import {
+  useRealtimeStore,
   useWorkspaceRealtime,
   WorkspaceRealtimeContext,
   type EditingSessionContext,
@@ -59,6 +61,81 @@ import { CollabPresenceBar } from "./CollabPresenceBar.js";
 import { Sidebar } from "./Sidebar.js";
 import { StaleConflictBanner } from "./StaleConflictBanner.js";
 import "./workbench-responsive.css";
+
+const RealtimePresenceSlot = memo(function RealtimePresenceSlot({
+  currentUserId,
+  onSelectPeer,
+}: {
+  currentUserId: string | null;
+  onSelectPeer: (peer: CollabPeerPresence) => void;
+}) {
+  const peers = useRealtimeStore((s) => s.activeNodePeers);
+  return (
+    <CollabPresenceBar
+      peers={peers}
+      currentUserId={currentUserId}
+      onSelectPeer={onSelectPeer}
+    />
+  );
+});
+
+const RealtimeConnectionBadge = memo(function RealtimeConnectionBadge({
+  compactLabelClassName,
+  compactLabelStyle,
+}: {
+  compactLabelClassName?: string;
+  compactLabelStyle?: React.CSSProperties;
+}) {
+  const connectionState = useRealtimeStore((s) => s.connectionState);
+  return (
+    <Badge
+      aria-label={
+        connectionState === "open"
+          ? "Realtime sync: Live"
+          : connectionState === "reconnecting"
+            ? "Realtime sync: Reconnecting"
+            : "Realtime sync: Offline"
+      }
+      tone={
+        connectionState === "open"
+          ? "success"
+          : connectionState === "reconnecting"
+            ? "warning"
+            : "neutral"
+      }
+    >
+      {connectionState === "open" ? (
+        <Wifi size={12} aria-hidden="true" />
+      ) : (
+        <WifiOff size={12} aria-hidden="true" />
+      )}
+      <span className={compactLabelClassName} style={compactLabelStyle}>
+        {connectionState === "open"
+          ? "Live"
+          : connectionState === "reconnecting"
+            ? "Reconnecting"
+            : "Offline"}
+      </span>
+    </Badge>
+  );
+});
+
+const RealtimeConflictBannerSlot = memo(function RealtimeConflictBannerSlot({
+  onReloadRemote,
+  onDismiss,
+}: {
+  onReloadRemote: () => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const conflict = useRealtimeStore((s) => s.conflictEvent);
+  return (
+    <StaleConflictBanner
+      conflict={conflict}
+      onReloadRemote={onReloadRemote}
+      onDismiss={onDismiss}
+    />
+  );
+});
 
 export interface WorkbenchLayoutProps {
   /** Optional externally managed spaces; fetched automatically if omitted. */
@@ -599,20 +676,26 @@ export function WorkbenchLayout({
   // Non-doc assets (HTML, Excalidraw, Canvas, Folder) still join the node room for live header presence & typing status.
   useEffect(() => {
     const client = realtime.wsClient;
-    if (
-      !client ||
-      !activeCollabNodeId ||
-      activeCollabNodeType === "doc" ||
-      realtime.connectionState !== "open"
-    ) {
+    if (!client || !activeCollabNodeId || activeCollabNodeType === "doc") {
       return;
     }
 
     const color = currentUserId ? getCollabColorForUser(currentUserId) : undefined;
-    client.sendMessage({
-      type: "collab.join",
-      nodeId: activeCollabNodeId,
-      ...(color ? { color } : {}),
+    const sendJoin = () => {
+      client.sendMessage({
+        type: "collab.join",
+        nodeId: activeCollabNodeId,
+        ...(color ? { color } : {}),
+      });
+    };
+
+    if (client.getState() === "open") {
+      sendJoin();
+    }
+    const unsubState = client.onStateChange((state) => {
+      if (state === "open") {
+        sendJoin();
+      }
     });
 
     const handlePageHide = () => {
@@ -621,12 +704,12 @@ export function WorkbenchLayout({
     window.addEventListener("pagehide", handlePageHide);
 
     return () => {
+      unsubState();
       window.removeEventListener("pagehide", handlePageHide);
       client.sendMessage({ type: "collab.leave", nodeId: activeCollabNodeId });
     };
   }, [
     realtime.wsClient,
-    realtime.connectionState,
     activeCollabNodeId,
     activeCollabNodeType,
     currentUserId,
@@ -647,10 +730,8 @@ export function WorkbenchLayout({
   const realtimeContextValue = useMemo(
     () => ({
       wsClient: realtime.wsClient,
-      connectionState: realtime.connectionState,
       currentUser: stableCurrentUser,
       activeNodeId: activeCollabNodeId,
-      activeNodePeers: realtime.activeNodePeers,
       reportPresenceActivity: realtime.reportPresenceActivity,
       requestNodeResync: (nodeId: string) => {
         if (onCollabReset) {
@@ -669,12 +750,10 @@ export function WorkbenchLayout({
     }),
     [
       realtime.wsClient,
-      realtime.connectionState,
       stableCurrentUser,
       activeCollabNodeId,
       activeSpaceId,
       currentUserId,
-      realtime.activeNodePeers,
       realtime.reportPresenceActivity,
       onCollabReset,
       onReloadRemoteNode,
@@ -714,8 +793,8 @@ export function WorkbenchLayout({
         activeNodeId: selectedNodeId,
         theme,
         commandPaletteOpen: commandOpen,
-        realtimeState: realtime.connectionState,
-        hasConflict: realtime.conflictEvent !== null,
+        realtimeState: useRealtimeStore.getState().connectionState,
+        hasConflict: useRealtimeStore.getState().conflictEvent !== null,
         spaces: spaces.map((s) => ({ id: s.id, name: s.name, visibility: s.visibility })),
       }),
       navigateNode: (nodeId, spaceId) => selectNode(nodeId, spaceId),
@@ -863,8 +942,7 @@ export function WorkbenchLayout({
 
             <Inline gap="xs" xstyle={styles.headerActionsWrap}>
               {activeView === "workspace" && activeCollabNodeId ? (
-                <CollabPresenceBar
-                  peers={realtime.activeNodePeers}
+                <RealtimePresenceSlot
                   currentUserId={currentUserId}
                   onSelectPeer={handleJumpToPeerCursor}
                 />
@@ -888,35 +966,10 @@ export function WorkbenchLayout({
               </Button>
 
               {realtimeEnabled ? (
-                <Badge
-                  aria-label={
-                    realtime.connectionState === "open"
-                      ? "Realtime sync: Live"
-                      : realtime.connectionState === "reconnecting"
-                        ? "Realtime sync: Reconnecting"
-                        : "Realtime sync: Offline"
-                  }
-                  tone={
-                    realtime.connectionState === "open"
-                      ? "success"
-                      : realtime.connectionState === "reconnecting"
-                        ? "warning"
-                        : "neutral"
-                  }
-                >
-                  {realtime.connectionState === "open" ? (
-                    <Wifi size={12} aria-hidden="true" />
-                  ) : (
-                    <WifiOff size={12} aria-hidden="true" />
-                  )}
-                  <span {...stylex.props(styles.compactHiddenLabel)}>
-                    {realtime.connectionState === "open"
-                      ? "Live"
-                      : realtime.connectionState === "reconnecting"
-                        ? "Reconnecting"
-                        : "Offline"}
-                  </span>
-                </Badge>
+                <RealtimeConnectionBadge
+                  compactLabelClassName={stylex.props(styles.compactHiddenLabel).className}
+                  compactLabelStyle={stylex.props(styles.compactHiddenLabel).style}
+                />
               ) : null}
 
               <Button
@@ -932,9 +985,8 @@ export function WorkbenchLayout({
             </Inline>
           </header>
 
-          <StaleConflictBanner
-            conflict={realtime.conflictEvent}
-            onReloadRemote={() => realtime.reloadRemote()}
+          <RealtimeConflictBannerSlot
+            onReloadRemote={realtime.reloadRemote}
             onDismiss={realtime.dismissConflict}
           />
 

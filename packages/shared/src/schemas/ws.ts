@@ -88,6 +88,9 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     actorLabel: z.string().optional(),
   }),
   z.object({
+    type: z.literal("pong"),
+  }),
+  z.object({
     type: z.literal("collab.sync.state"),
     nodeId: z.string(),
     spaceId: z.string(),
@@ -96,6 +99,7 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     collabGeneration: z.number().int().positive(),
     latestSeq: z.number().int().nonnegative(),
     projectedSeq: z.number().int().nonnegative().optional(),
+    roomAlias: z.number().int().positive().max(65535).optional(),
     update: z.string().nullable(),
     stateVector: z.string().nullable(),
     contentVersion: z.number().int().positive(),
@@ -109,7 +113,7 @@ export const wsServerEventSchema = z.discriminatedUnion("type", [
     nodeId: z.string(),
     spaceId: z.string(),
     collabGeneration: z.number().int().positive(),
-    seq: z.number().int().positive(),
+    seq: z.number().int().nonnegative(),
     update: z.string(),
     actorId: z.string(),
   }),
@@ -182,6 +186,7 @@ export const wsClientMessageSchema = z.discriminatedUnion("type", [
     collabGeneration: z.number().int().positive().optional(),
     color: z.string().max(32).optional(),
     clientId: z.number().int().nonnegative().optional(),
+    binary: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("collab.leave"),

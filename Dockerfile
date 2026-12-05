@@ -1,3 +1,22 @@
+FROM rust:slim-bookworm AS rust-builder
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends gcc libc6-dev \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY native/collab/Cargo.toml native/collab/Cargo.lock native/collab/build.rs ./native/collab/
+COPY native/collab/src ./native/collab/src
+
+RUN cargo build --release --locked --manifest-path native/collab/Cargo.toml \
+  && ARCH="$(uname -m)" \
+  && case "$ARCH" in \
+       x86_64) NODE_ARCH="x64" ;; \
+       aarch64|arm64) NODE_ARCH="arm64" ;; \
+       *) NODE_ARCH="$ARCH" ;; \
+     esac \
+  && cp native/collab/target/release/libmerak_native_collab.so "native/collab/merak-native-collab.linux-${NODE_ARCH}.node"
+
 FROM node:24-bookworm-slim AS base
 
 ENV PNPM_HOME="/pnpm"
@@ -64,11 +83,12 @@ COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/ui/dist ./packages/ui/dist
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
 COPY --from=builder /app/apps/web/dist ./apps/web/dist
+COPY --from=rust-builder /app/native/collab/merak-native-collab.*.node ./native/collab/
 
 # Expose @ui-sdk/core for apps/server's createRequire("@ui-sdk/core/web.css") and verify native addons.
 RUN mkdir -p /app/node_modules/@ui-sdk \
   && ln -s ../../packages/ui/node_modules/@ui-sdk/core /app/node_modules/@ui-sdk/core \
-  && node -e "import('node:module').then(({ createRequire }) => { const req = createRequire('/app/apps/server/dist/app.js'); req.resolve('@ui-sdk/core/web.css'); const Database = req('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close(); })" \
+  && node -e "import('node:module').then(async ({ createRequire }) => { const req = createRequire('/app/apps/server/dist/app.js'); req.resolve('@ui-sdk/core/web.css'); const Database = req('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close(); const { initNativeCollabEngine } = await import('/app/apps/server/dist/collab/native-loader.js'); const info = initNativeCollabEngine(); if (info.engine !== 'native') throw new Error('Expected native collab addon, got: ' + info.info); console.log('Verified native addon:', info.info); })" \
   && mkdir -p /app/data \
   && chown -R node:node /app/data
 

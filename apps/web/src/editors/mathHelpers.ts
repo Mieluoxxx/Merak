@@ -1,4 +1,27 @@
-import katex from "katex";
+type KatexModule = typeof import("katex")["default"];
+
+let katexModule: KatexModule | null = null;
+let katexLoadPromise: Promise<KatexModule> | null = null;
+
+export function isKatexLoaded(): boolean {
+  return katexModule !== null;
+}
+
+export function ensureKatexLoaded(): Promise<KatexModule> {
+  if (katexModule) {
+    return Promise.resolve(katexModule);
+  }
+  if (!katexLoadPromise) {
+    katexLoadPromise = Promise.all([
+      import("katex"),
+      import("katex/dist/katex.min.css"),
+    ]).then(([mod]) => {
+      katexModule = mod.default;
+      return katexModule;
+    });
+  }
+  return katexLoadPromise;
+}
 
 export type KatexRenderResult =
   | { ok: true; html: string }
@@ -23,13 +46,26 @@ export function makeInlineEquationPlaceholder(index: number): string {
   return `${INLINE_PLACEHOLDER_PREFIX}${index}${INLINE_PLACEHOLDER_SUFFIX}`;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export function renderKatexHtml(latex: string, displayMode: boolean): KatexRenderResult {
   if (latex.trim().length === 0) {
     return { ok: true, html: "" };
   }
 
+  if (!katexModule) {
+    void ensureKatexLoaded();
+    return { ok: true, html: `<span>${escapeHtml(latex)}</span>` };
+  }
+
   try {
-    const html = katex.renderToString(latex, {
+    const html = katexModule.renderToString(latex, {
       displayMode,
       throwOnError: true,
       strict: false,

@@ -41,6 +41,39 @@ export function createMcpTokenService(
   db: MerakDb,
   realtime?: RealtimeBroadcaster,
 ): McpTokenService {
+  const pendingLastUsed = new Map<string, string>();
+  let lastUsedFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function flushLastUsed(): Promise<void> {
+    if (lastUsedFlushTimer) {
+      clearTimeout(lastUsedFlushTimer);
+      lastUsedFlushTimer = null;
+    }
+    if (pendingLastUsed.size === 0) return;
+    const entries = [...pendingLastUsed.entries()];
+    pendingLastUsed.clear();
+    for (const [id, ts] of entries) {
+      try {
+        await db
+          .update(schema.mcpTokens)
+          .set({ lastUsedAt: ts })
+          .where(eq(schema.mcpTokens.id, id));
+      } catch {
+        // Ignore deleted token race during deferred flush.
+      }
+    }
+  }
+
+  function scheduleLastUsedTouch(tokenId: string): void {
+    pendingLastUsed.set(tokenId, new Date().toISOString());
+    if (lastUsedFlushTimer) return;
+    lastUsedFlushTimer = setTimeout(() => {
+      lastUsedFlushTimer = null;
+      void flushLastUsed();
+    }, 60_000);
+    lastUsedFlushTimer.unref();
+  }
+
   return {
     async listTokens(ctx: AuthContext): Promise<McpTokenDto[]> {
       if (ctx.authType === "mcp-token") {
@@ -206,10 +239,8 @@ export function createMcpTokenService(
         return null;
       }
 
-      await db
-        .update(schema.mcpTokens)
-        .set({ lastUsedAt: new Date().toISOString() })
-        .where(eq(schema.mcpTokens.id, row.id));
+      // Batch last_used_at updates asynchronously so read-only MCP calls never incur a synchronous DB write/fsync.
+      scheduleLastUsedTouch(row.id);
 
       return {
         userId: row.userId,
@@ -228,5 +259,7 @@ export function createMcpTokenService(
         },
       };
     },
+
+    flushLastUsed,
   };
 }

@@ -207,6 +207,7 @@ export const nodes = pgTable(
   (table) => [
     index("nodes_tree_idx").on(table.spaceId, table.parentId, table.sortOrder),
     index("nodes_deleted_idx").on(table.spaceId, table.deletedAt),
+    index("nodes_parent_active_idx").on(table.parentId, table.deletedAt),
   ],
 );
 
@@ -247,6 +248,7 @@ export const nodeRevisions = pgTable(
   },
   (table) => [
     uniqueIndex("node_revisions_node_ver_idx").on(table.nodeId, table.version),
+    index("node_revisions_sha_idx").on(table.contentSha256),
   ],
 );
 
@@ -281,7 +283,10 @@ export const mediaRefs = pgTable(
       .notNull()
       .references(() => nodes.id, { onDelete: "cascade" }),
   },
-  (table) => [primaryKey({ columns: [table.mediaId, table.nodeId] })],
+  (table) => [
+    primaryKey({ columns: [table.mediaId, table.nodeId] }),
+    index("media_refs_node_idx").on(table.nodeId),
+  ],
 );
 
 export const mcpTokens = pgTable(

@@ -13,3 +13,5 @@ data
 *.tsbuildinfo
 .DS_Store
 docs
+native/collab/target
+native/collab/*.node

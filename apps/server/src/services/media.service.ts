@@ -541,12 +541,18 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
     },
 
     async syncRefsForNode(nodeId: string, content: string): Promise<void> {
-      await db
-        .delete(schema.mediaRefs)
+      const candidateIds = extractAllMediaIds(content);
+      const existingRows = await db
+        .select({ mediaId: schema.mediaRefs.mediaId })
+        .from(schema.mediaRefs)
         .where(eq(schema.mediaRefs.nodeId, nodeId));
 
-      const candidateIds = extractAllMediaIds(content);
       if (candidateIds.length === 0) {
+        if (existingRows.length > 0) {
+          await db
+            .delete(schema.mediaRefs)
+            .where(eq(schema.mediaRefs.nodeId, nodeId));
+        }
         return;
       }
 
@@ -558,6 +564,11 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
 
       const nodeSpaceId = nodeRows[0]?.spaceId;
       if (!nodeSpaceId) {
+        if (existingRows.length > 0) {
+          await db
+            .delete(schema.mediaRefs)
+            .where(eq(schema.mediaRefs.nodeId, nodeId));
+        }
         return;
       }
 
@@ -570,6 +581,19 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
             or(eq(schema.media.spaceId, nodeSpaceId), isNull(schema.media.spaceId)),
           ),
         );
+
+      const existingSet = new Set(existingRows.map((r) => r.mediaId));
+      const validSet = new Set(validMediaRows.map((m) => m.id));
+      if (
+        existingSet.size === validSet.size &&
+        [...validSet].every((id) => existingSet.has(id))
+      ) {
+        return;
+      }
+
+      await db
+        .delete(schema.mediaRefs)
+        .where(eq(schema.mediaRefs.nodeId, nodeId));
 
       if (validMediaRows.length === 0) {
         return;

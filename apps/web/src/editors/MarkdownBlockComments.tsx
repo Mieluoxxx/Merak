@@ -771,11 +771,15 @@ export function MarkdownBlockComments({
 
   const pinnedBlockMapRef = useRef<Map<string, string>>(new Map());
   const hideHoverTimerRef = useRef<number | null>(null);
+  const prevCommentedIdsRef = useRef<Set<string>>(new Set());
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const geometryRef = useRef(geometry);
   geometryRef.current = geometry;
 
   useEffect(() => {
     pinnedBlockMapRef.current.clear();
+    prevCommentedIdsRef.current.clear();
+    prevActiveIdsRef.current.clear();
     setHoveredBlockId(null);
     setHoveredThreadId(null);
     setComposerBlockId(null);
@@ -794,11 +798,14 @@ export function MarkdownBlockComments({
     [commentsQuery.data],
   );
 
+  const hasCommentWork =
+    openThreads.length > 0 || composerBlockId !== null || openPopoverBlockId !== null;
+
   const flatBlocks = useMemo(
-    () => flattenEditorBlocks(getDocumentBlocks()),
+    () => (hasCommentWork ? flattenEditorBlocks(getDocumentBlocks()) : ([] as FlatEditorBlock[])),
     // docRevision captures live BlockNote updates without requiring editor reference changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [docRevision, getDocumentBlocks],
+    [docRevision, getDocumentBlocks, hasCommentWork],
   );
 
   const flatBlockById = useMemo(() => {
@@ -812,6 +819,9 @@ export function MarkdownBlockComments({
   const threadAnchors = useMemo(() => {
     const byBlock = new Map<string, CommentThreadDto[]>();
     const threadToBlock = new Map<string, string>();
+    if (!hasCommentWork) {
+      return { byBlock, threadToBlock };
+    }
     for (const thread of openThreads) {
       const resolvedBlockId = resolveThreadBlockId(
         thread,
@@ -826,7 +836,15 @@ export function MarkdownBlockComments({
       byBlock.set(resolvedBlockId, list);
     }
     return { byBlock, threadToBlock };
-  }, [flatBlocks, openThreads]);
+  }, [flatBlocks, hasCommentWork, openThreads]);
+
+  const targetBlockIdsRef = useRef<Set<string>>(new Set());
+  {
+    const ids = new Set<string>(threadAnchors.byBlock.keys());
+    if (composerBlockId) ids.add(composerBlockId);
+    if (openPopoverBlockId) ids.add(openPopoverBlockId);
+    targetBlockIdsRef.current = ids;
+  }
 
   const canUseSideRail =
     displayMode === "expanded" && containerWidth >= WIDE_RAIL_MIN_WIDTH && !fullWidth;
@@ -853,19 +871,38 @@ export function MarkdownBlockComments({
       prev === scrollEl.clientWidth ? prev : scrollEl.clientWidth,
     );
 
+    const targetIds = targetBlockIdsRef.current;
+    // Fast-path for 0-comment documents: avoid O(N) DOM queries and getBoundingClientRect reflows.
+    if (targetIds.size === 0) {
+      setGeometry((prev) =>
+        prev.blockMetrics.size === 0 && prev.canvasWidth === canvasEl.clientWidth
+          ? prev
+          : {
+              canvasWidth: canvasEl.clientWidth,
+              editorRight: canvasEl.clientWidth,
+              blockMetrics: new Map(),
+            },
+      );
+      return;
+    }
+
     const canvasRect = canvasEl.getBoundingClientRect();
     const bnEditor = canvasEl.querySelector<HTMLElement>(".bn-editor");
     const editorRight = bnEditor
       ? bnEditor.getBoundingClientRect().right - canvasRect.left
       : canvasRect.width;
 
+    // Measure only O(T) anchored comment blocks instead of scanning all N document blocks.
     const nextMetrics = new Map<string, BlockRectMetric>();
-    const nodes = canvasEl.querySelectorAll<HTMLElement>(
-      '[data-node-type="blockContainer"][data-id]',
-    );
-    for (const el of nodes) {
-      const id = el.getAttribute("data-id");
-      if (!id) continue;
+    for (const id of targetIds) {
+      const escapedId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(id)
+          : id.replace(/"/g, '\\"');
+      const el = canvasEl.querySelector<HTMLElement>(
+        `[data-node-type="blockContainer"][data-id="${escapedId}"]`,
+      );
+      if (!el) continue;
       const r = el.getBoundingClientRect();
       nextMetrics.set(id, {
         top: r.top - canvasRect.top,
@@ -884,6 +921,16 @@ export function MarkdownBlockComments({
 
   // Measure initially, on resize, on document revisions, and across rail shift animation
   useEffect(() => {
+    if (!hasCommentWork && geometryRef.current.blockMetrics.size === 0) {
+      const scrollEl = scrollContainerRef.current;
+      if (scrollEl) {
+        setContainerWidth((prev) =>
+          prev === scrollEl.clientWidth ? prev : scrollEl.clientWidth,
+        );
+      }
+      return;
+    }
+
     measureGeometry();
     const raf = window.requestAnimationFrame(() => measureGeometry());
 
@@ -909,6 +956,7 @@ export function MarkdownBlockComments({
   }, [
     canvasRef,
     docRevision,
+    hasCommentWork,
     measureGeometry,
     openThreads.length,
     composerBlockId,
@@ -918,6 +966,7 @@ export function MarkdownBlockComments({
 
   // Animate geometry updates cleanly while padding-inline-end shifts the editor column
   useEffect(() => {
+    if (!showSideRail && geometryRef.current.blockMetrics.size === 0) return;
     let rafId: number | null = null;
     const start = performance.now();
     const step = () => {
@@ -932,7 +981,7 @@ export function MarkdownBlockComments({
     };
   }, [showSideRail, measureGeometry]);
 
-  // Apply Notion amber highlight attributes onto commented blocks
+  // Apply Notion amber highlight attributes onto commented blocks using diff-only O(T) DOM mutations.
   useEffect(() => {
     const canvasEl = canvasRef.current;
     if (!canvasEl) return;
@@ -954,21 +1003,58 @@ export function MarkdownBlockComments({
       if (id) activeBlockIds.add(id);
     }
 
-    const blocks = canvasEl.querySelectorAll<HTMLElement>('[data-node-type="blockContainer"][data-id]');
-    for (const block of blocks) {
-      const id = block.getAttribute("data-id");
-      if (id && commentedIds.has(id)) {
-        block.setAttribute("data-merak-commented", "true");
-        if (activeBlockIds.has(id)) {
-          block.setAttribute("data-merak-comment-active", "true");
-        } else {
-          block.removeAttribute("data-merak-comment-active");
+    const prevCommented = prevCommentedIdsRef.current;
+    const prevActive = prevActiveIdsRef.current;
+    if (
+      commentedIds.size === 0 &&
+      prevCommented.size === 0 &&
+      activeBlockIds.size === 0 &&
+      prevActive.size === 0
+    ) {
+      return;
+    }
+
+    const findBlock = (id: string): HTMLElement | null => {
+      const escapedId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(id)
+          : id.replace(/"/g, '\\"');
+      return canvasEl.querySelector<HTMLElement>(
+        `[data-node-type="blockContainer"][data-id="${escapedId}"]`,
+      );
+    };
+
+    for (const oldId of prevCommented) {
+      if (!commentedIds.has(oldId)) {
+        const el = findBlock(oldId);
+        if (el) {
+          el.removeAttribute("data-merak-commented");
+          el.removeAttribute("data-merak-comment-active");
         }
-      } else {
-        block.removeAttribute("data-merak-commented");
-        block.removeAttribute("data-merak-comment-active");
       }
     }
+    for (const oldActiveId of prevActive) {
+      if (!activeBlockIds.has(oldActiveId) && commentedIds.has(oldActiveId)) {
+        findBlock(oldActiveId)?.removeAttribute("data-merak-comment-active");
+      }
+    }
+    for (const id of commentedIds) {
+      const el = findBlock(id);
+      if (!el) continue;
+      if (el.getAttribute("data-merak-commented") !== "true") {
+        el.setAttribute("data-merak-commented", "true");
+      }
+      if (activeBlockIds.has(id)) {
+        if (el.getAttribute("data-merak-comment-active") !== "true") {
+          el.setAttribute("data-merak-comment-active", "true");
+        }
+      } else {
+        el.removeAttribute("data-merak-comment-active");
+      }
+    }
+
+    prevCommentedIdsRef.current = commentedIds;
+    prevActiveIdsRef.current = activeBlockIds;
   }, [
     activeThreadId,
     canvasRef,
@@ -984,7 +1070,10 @@ export function MarkdownBlockComments({
     const scrollEl = scrollContainerRef.current;
     if (!scrollEl) return;
 
-    const handlePointerMove = (event: PointerEvent) => {
+    let pointerRafId: number | null = null;
+    let lastPointerEvent: PointerEvent | null = null;
+
+    const processPointerMove = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (target.closest('[data-merak-comments="true"]')) {
@@ -998,7 +1087,7 @@ export function MarkdownBlockComments({
       const directBlock = target.closest<HTMLElement>('[data-node-type="blockContainer"][data-id]');
       const nextId =
         directBlock?.getAttribute("data-id") ??
-        (canvasRef.current
+        (canvasRef.current && geometryRef.current.blockMetrics.size > 0
           ? resolveHoveredBlockByPoint(
               event.clientX,
               event.clientY,
@@ -1022,6 +1111,20 @@ export function MarkdownBlockComments({
           setHoveredBlockId(null);
         }, 200);
       }
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (readOnly && openThreads.length === 0) return;
+      lastPointerEvent = event;
+      if (pointerRafId !== null) return;
+      pointerRafId = window.requestAnimationFrame(() => {
+        pointerRafId = null;
+        if (lastPointerEvent) {
+          const ev = lastPointerEvent;
+          lastPointerEvent = null;
+          processPointerMove(ev);
+        }
+      });
     };
 
     const handlePointerLeave = () => {
@@ -1074,6 +1177,9 @@ export function MarkdownBlockComments({
     window.addEventListener("keydown", handleKeyDown);
 
     return () => {
+      if (pointerRafId !== null) {
+        window.cancelAnimationFrame(pointerRafId);
+      }
       if (hideHoverTimerRef.current !== null) {
         window.clearTimeout(hideHoverTimerRef.current);
       }
@@ -1087,6 +1193,8 @@ export function MarkdownBlockComments({
     composerBlockId,
     onActiveThreadIdChange,
     openPopoverBlockId,
+    openThreads.length,
+    readOnly,
     scrollContainerRef,
     threadAnchors.byBlock,
   ]);

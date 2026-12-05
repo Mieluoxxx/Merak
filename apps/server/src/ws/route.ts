@@ -1,5 +1,5 @@
 import { createNodeWebSocket, type NodeWebSocket } from "@hono/node-ws";
-import { API_ROUTES } from "@merak/shared";
+import { API_ROUTES, COLLAB_BIN_MAGIC } from "@merak/shared";
 import type { Hono } from "hono";
 import {
   type AuthMiddlewareDeps,
@@ -68,12 +68,25 @@ export function mountWsRoute(
         },
         async onMessage(event, ws) {
           try {
-            const text =
-              typeof event.data === "string"
-                ? event.data
-                : event.data instanceof ArrayBuffer
-                  ? new TextDecoder().decode(event.data)
-                  : String(event.data);
+            if (typeof event.data === "string") {
+              await deps.broadcaster.handleMessage(ws, event.data);
+              return;
+            }
+            let bytes: Uint8Array | null = null;
+            if (event.data instanceof ArrayBuffer) {
+              bytes = new Uint8Array(event.data);
+            } else if (ArrayBuffer.isView(event.data)) {
+              bytes = new Uint8Array(
+                event.data.buffer,
+                event.data.byteOffset,
+                event.data.byteLength,
+              );
+            }
+            if (bytes && bytes.byteLength >= 4 && bytes[0] === COLLAB_BIN_MAGIC) {
+              await deps.broadcaster.handleBinaryMessage(ws, bytes);
+              return;
+            }
+            const text = bytes ? new TextDecoder().decode(bytes) : String(event.data);
             await deps.broadcaster.handleMessage(ws, text);
           } catch (err) {
             console.error("[merak:ws] unhandled message error:", err);

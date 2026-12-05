@@ -6,7 +6,6 @@ import {
 } from "@blocknote/react";
 import { Popover, PopoverContent, PopoverTrigger } from "@merak/ui";
 import * as stylex from "@stylexjs/stylex";
-import "katex/dist/katex.min.css";
 import { CornerDownLeft, Radical } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -20,6 +19,8 @@ import {
   useState,
 } from "react";
 import {
+  ensureKatexLoaded,
+  isKatexLoaded,
   renderKatexHtml,
   tokenizeLatexForHighlight,
 } from "./mathHelpers.js";
@@ -330,11 +331,20 @@ function MerakBlockEquationView({
     }
   }, [block.id, block.props.latex, editor.isEditable]);
 
+  const [katexReady, setKatexReady] = useState(isKatexLoaded);
+  useEffect(() => {
+    if (!katexReady) {
+      void ensureKatexLoaded().then(() => setKatexReady(true));
+    }
+  }, [katexReady]);
+
   const activeLatex = open ? draft : block.props.latex;
   const trimmedLatex = activeLatex.trim();
   const renderResult = useMemo(
     () => renderKatexHtml(activeLatex, true),
-    [activeLatex],
+    // katexReady triggers re-render once lazy katex module finishes loading
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeLatex, katexReady],
   );
   const errorMessage = renderResult.ok ? null : renderResult.error;
 
@@ -501,11 +511,20 @@ function MerakInlineEquationView({
     }
   }, [editor.isEditable, inlineContent.props.latex]);
 
+  const [katexReady, setKatexReady] = useState(isKatexLoaded);
+  useEffect(() => {
+    if (!katexReady) {
+      void ensureKatexLoaded().then(() => setKatexReady(true));
+    }
+  }, [katexReady]);
+
   const activeLatex = open ? draft : inlineContent.props.latex;
   const trimmedLatex = activeLatex.trim();
   const renderResult = useMemo(
     () => renderKatexHtml(activeLatex, false),
-    [activeLatex],
+    // katexReady triggers re-render once lazy katex module finishes loading
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeLatex, katexReady],
   );
   const errorMessage = renderResult.ok ? null : renderResult.error;
 
