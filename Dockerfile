@@ -88,7 +88,7 @@ COPY --from=rust-builder /app/native/collab/merak-native-collab.*.node ./native/
 # Expose @ui-sdk/core for apps/server's createRequire("@ui-sdk/core/web.css") and verify native addons.
 RUN mkdir -p /app/node_modules/@ui-sdk \
   && ln -s ../../packages/ui/node_modules/@ui-sdk/core /app/node_modules/@ui-sdk/core \
-  && node -e "import('node:module').then(async ({ createRequire }) => { const req = createRequire('/app/apps/server/dist/app.js'); req.resolve('@ui-sdk/core/web.css'); const Database = req('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close(); const { initNativeCollabEngine } = await import('/app/apps/server/dist/collab/index.js'); const info = initNativeCollabEngine(); if (info.engine !== 'native') throw new Error('Expected native collab addon, got: ' + info.info); })" \
+  && node -e "import('node:module').then(async ({ createRequire }) => { const req = createRequire('/app/apps/server/dist/app.js'); req.resolve('@ui-sdk/core/web.css'); const Database = req('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close(); const { initNativeCollabEngine } = await import('/app/apps/server/dist/collab/native-loader.js'); const info = initNativeCollabEngine(); if (info.engine !== 'native') throw new Error('Expected native collab addon, got: ' + info.info); console.log('Verified native addon:', info.info); })" \
   && mkdir -p /app/data \
   && chown -R node:node /app/data
 
