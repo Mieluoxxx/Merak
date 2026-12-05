@@ -1,4 +1,5 @@
 import {
+  memo,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -110,7 +111,11 @@ export interface MarkdownTocProps {
   theme: "light" | "dark";
 }
 
-export function MarkdownToc({ headings, scrollContainerRef, theme }: MarkdownTocProps) {
+export const MarkdownToc = memo(function MarkdownToc({
+  headings,
+  scrollContainerRef,
+  theme,
+}: MarkdownTocProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isCompact, setIsCompact] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(() => headings[0]?.id ?? null);
@@ -408,4 +413,4 @@ export function MarkdownToc({ headings, scrollContainerRef, theme }: MarkdownToc
       </div>
     </aside>
   );
-}
+});

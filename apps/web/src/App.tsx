@@ -28,11 +28,9 @@ import {
   type KeyboardEvent,
 } from "react";
 import { BrandLogo } from "./components/BrandLogo.js";
-import {
-  AssetEditorRouter,
-  NodeHistoryDrawer,
-  NodeMenuPopover,
-} from "./editors/index.js";
+import { AssetEditorRouter } from "./editors/AssetEditorRouter.js";
+import { NodeHistoryDrawer } from "./editors/NodeHistoryDrawer.js";
+import { NodeMenuPopover } from "./editors/NodeMenuPopover.js";
 import { type WorkbenchView } from "./features/agent/bridge.js";
 import {
   createNodeSaveQueue,
@@ -872,6 +870,76 @@ export function App() {
     [flushPendingSave, selectedNodeId],
   );
 
+  const handleCollabResetStable = useCallback(
+    (nodeId: string) => {
+      void handleCollabReset(nodeId);
+    },
+    [handleCollabReset],
+  );
+
+  const handleEditActivityStable = useCallback(() => {
+    if (activeNode?.id) {
+      pingEditingPresence(activeNode.id);
+    }
+  }, [activeNode?.id, pingEditingPresence]);
+
+  const handleUploadMediaStable = useCallback(
+    (file: File) => uploadMediaFile(file, { spaceId: activeNode?.spaceId }),
+    [activeNode?.spaceId],
+  );
+
+  const handleOpenNodeStable = useCallback(
+    (nodeId: string) => {
+      selectNodeAndFlush(nodeId);
+    },
+    [selectNodeAndFlush],
+  );
+
+  const resolveNodeStable = useCallback(
+    (nodeId: string) =>
+      queryClient
+        .fetchQuery({
+          queryKey: workspaceQueryKeys.node(nodeId),
+          queryFn: () => fetchNode(nodeId),
+          staleTime: 30_000,
+        })
+        .catch(() => null),
+    [queryClient],
+  );
+
+  const editingContextValue = useMemo(
+    () => ({
+      editingNodeId: activeNode?.id ?? null,
+      editingNodeType: activeNode?.type ?? null,
+      localVersion: activeNode?.version ?? null,
+      isDirty,
+      currentUserId: session.data?.user.id ?? null,
+      currentUserName: session.data?.user.name ?? null,
+      currentUserEmail: session.data?.user.email ?? null,
+    }),
+    [
+      activeNode?.id,
+      activeNode?.type,
+      activeNode?.version,
+      isDirty,
+      session.data?.user.id,
+      session.data?.user.name,
+      session.data?.user.email,
+    ],
+  );
+
+  const editorNodeValue = useMemo(
+    () =>
+      activeNode
+        ? {
+            ...activeNode,
+            title: effectiveDraftTitle,
+            content: effectiveDraftContent,
+          }
+        : null,
+    [activeNode, effectiveDraftTitle, effectiveDraftContent],
+  );
+
   if (session.isPending) {
     return (
       <ThemeScope theme={themeMode}>
@@ -976,24 +1044,14 @@ export function App() {
       activeView={activeView}
       onActiveViewChange={setActiveView}
       activeSpaceId={effectiveSpaceId}
-      onActiveSpaceChange={(nextSpaceId) => {
-        setActiveSpaceId(nextSpaceId);
-      }}
+      onActiveSpaceChange={setActiveSpaceId}
       selectedNodeId={selectedNodeId}
       onSelectNode={selectNodeAndFlush}
       theme={themeMode}
       onThemeChange={setThemeMode}
-      editingContext={{
-        editingNodeId: activeNode?.id ?? null,
-        editingNodeType: activeNode?.type ?? null,
-        localVersion: activeNode?.version ?? null,
-        isDirty,
-        currentUserId: session.data.user.id,
-        currentUserName: session.data.user.name,
-        currentUserEmail: session.data.user.email,
-      }}
+      editingContext={editingContextValue}
       onReloadRemoteNode={handleReloadRemoteNode}
-      onCollabReset={(nodeId) => void handleCollabReset(nodeId)}
+      onCollabReset={handleCollabResetStable}
       reportPresenceActivityRef={reportPresenceActivityRef}
       headerTitle={headerTitle}
       headerActions={headerActions}
@@ -1011,31 +1069,25 @@ export function App() {
     >
       {selectedNodeId && nodeQuery.isLoading ? (
         <div {...stylex.props(styles.loadingScreen)}>Loading asset...</div>
-      ) : activeNode ? (
+      ) : activeNode && editorNodeValue ? (
         <div {...stylex.props(styles.editorContainer)}>
           <AssetEditorRouter
             key={`${activeNode.id}:${collabResetNonce}`}
-            node={{
-              ...activeNode,
-              title: effectiveDraftTitle,
-              content: effectiveDraftContent,
-            }}
+            node={editorNodeValue}
             readOnly={isReadOnly}
             theme={resolvedTheme}
             onChange={handleContentChange}
             onSave={handleImmediateSave}
             onCollabProject={handleCollabProject}
-            onEditActivity={() => pingEditingPresence(activeNode.id)}
+            onEditActivity={handleEditActivityStable}
             onTitleChange={handleTitleChange}
             onTitleCommit={handleTitleCommit}
             onUpdateMeta={handleUpdateMeta}
             headerActionsContainer={editorHeaderSlot}
-            onUploadMedia={(file) =>
-              uploadMediaFile(file, { spaceId: activeNode.spaceId })
-            }
+            onUploadMedia={handleUploadMediaStable}
             onCreateChild={handleCreateChild}
-            onOpenNode={(nodeId) => selectNodeAndFlush(nodeId)}
-            resolveNode={(nodeId) => fetchNode(nodeId).catch(() => null)}
+            onOpenNode={handleOpenNodeStable}
+            resolveNode={resolveNodeStable}
           />
         </div>
       ) : (

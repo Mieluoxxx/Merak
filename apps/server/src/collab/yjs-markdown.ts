@@ -11,6 +11,7 @@ import {
   normalizeImageAlignment,
 } from "@merak/shared";
 import * as Y from "yjs";
+import { getNativeCollabAddon } from "./yjs-codec.js";
 
 const BLOCKNOTE_FRAGMENT_NAME = "document-store";
 
@@ -23,9 +24,11 @@ function isXmlText(node: unknown): node is Y.XmlText {
 }
 
 function getElementChildren(parent: Y.XmlFragment | Y.XmlElement): Array<Y.XmlElement | Y.XmlText> {
+  // Use toArray() (O(N) single linked-list walk) instead of indexed get(i) (O(N^2)).
+  const raw = parent.toArray();
   const result: Array<Y.XmlElement | Y.XmlText> = [];
-  for (let i = 0; i < parent.length; i += 1) {
-    const child = parent.get(i);
+  for (let i = 0; i < raw.length; i += 1) {
+    const child = raw[i];
     if (isXmlElement(child) || isXmlText(child)) {
       result.push(child);
     }
@@ -484,25 +487,41 @@ function serializeContainerSequence(
 }
 
 /**
+ * Projects a live BlockNote Y.Doc into Merak Markdown without re-hydrating a temporary Y.Doc.
+ * Returns null if the document does not contain a BlockNote document-store fragment.
+ */
+export function projectYjsDocToMarkdown(doc: Y.Doc): string | null {
+  const fragment = doc.getXmlFragment(BLOCKNOTE_FRAGMENT_NAME);
+  if (fragment.length === 0) {
+    return null;
+  }
+  const markdown = serializeContainerSequence(getElementChildren(fragment), 0);
+  // Never project transient client blob URLs into persisted Markdown.
+  if (markdown.includes("](blob:")) {
+    return null;
+  }
+  return markdown;
+}
+
+/**
  * Projects a committed BlockNote Yjs document update into Merak Markdown.
  * Returns null if the update does not contain a BlockNote document-store fragment.
  */
 export function projectYjsUpdateToMarkdown(mergedUpdate: Uint8Array): string | null {
   if (mergedUpdate.byteLength === 0) return null;
 
+  const nativeAddon = getNativeCollabAddon();
+  if (nativeAddon) {
+    const buf = Buffer.isBuffer(mergedUpdate)
+      ? mergedUpdate
+      : Buffer.from(mergedUpdate.buffer, mergedUpdate.byteOffset, mergedUpdate.byteLength);
+    return nativeAddon.projectYjsUpdateToMarkdown(buf);
+  }
+
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, mergedUpdate);
-    const fragment = doc.getXmlFragment(BLOCKNOTE_FRAGMENT_NAME);
-    if (fragment.length === 0) {
-      return null;
-    }
-    const markdown = serializeContainerSequence(getElementChildren(fragment), 0);
-    // Never project transient client blob URLs into persisted Markdown.
-    if (markdown.includes("](blob:")) {
-      return null;
-    }
-    return markdown;
+    return projectYjsDocToMarkdown(doc);
   } finally {
     doc.destroy();
   }

@@ -39,7 +39,12 @@ import {
   NotFoundError,
   UnprocessableEntityError,
 } from "./errors.js";
-import { decodeRevisionBlob, encodeRevisionBlob } from "./revision-store.js";
+import {
+  decodeRevisionBlob,
+  encodeRevisionBlobAsync,
+  hashRevisionContent,
+  type RevisionContentHash,
+} from "./revision-store.js";
 import type {
   ApplyTextEditsInput,
   AuthContext,
@@ -330,6 +335,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           ),
         )
         .returning();
+      collab.markProjectedSeq(node.id, node.collabGeneration, unprojected.latestSeq);
       return advanced[0] ?? node;
     }
 
@@ -369,20 +375,28 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       return freshRows[0] ?? node;
     }
 
+    collab.markProjectedSeq(synced.id, synced.collabGeneration, synced.collabProjectedSeq);
+    collab.updateRoomMeta(synced.id, { contentVersion: synced.version });
+
     await recordRevision(
       synced,
       { actorType: "human", userId: authorId },
       "update",
       { coalesce: true },
     );
-    await search.indexNode({
+    const syncedSearchPayload = {
       id: synced.id,
       spaceId: synced.spaceId,
       type: synced.type,
       title: synced.title,
       content: synced.content,
       properties: parseProperties(synced.propertiesJson),
-    });
+    };
+    if (search.scheduleIndexNode) {
+      search.scheduleIndexNode(syncedSearchPayload);
+    } else {
+      await search.indexNode(syncedSearchPayload);
+    }
     await media.syncRefsForNode(synced.id, synced.content);
     if (onDocUpdated) {
       await onDocUpdated(synced.id, synced.content);
@@ -415,8 +429,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     });
   }
 
-  async function storeRevisionBlob(content: string) {
-    const encoded = encodeRevisionBlob(content);
+  async function storeRevisionBlob(content: string, prehashed?: RevisionContentHash) {
+    const encoded = await encodeRevisionBlobAsync(content, prehashed);
     await db
       .insert(schema.revisionBlobs)
       .values({
@@ -444,7 +458,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     summary?: string | null,
     opts?: { coalesce?: boolean },
   ): Promise<void> {
-    const blob = await storeRevisionBlob(row.content);
+    // Hash first so unchanged coalesced revisions skip compression and DB writes entirely.
+    const prehashed = hashRevisionContent(row.content);
 
     if (opts?.coalesce && actor.actorType === "human" && summary === "update") {
       const latestRows = await db
@@ -468,9 +483,10 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           Number.isFinite(nowTime) &&
           nowTime - latestTime <= HUMAN_COALESCE_WINDOW_MS
         ) {
-          if (latest.contentSha256 === blob.sha256 && latest.title === row.title) {
+          if (latest.contentSha256 === prehashed.sha256 && latest.title === row.title) {
             return;
           }
+          const blob = await storeRevisionBlob(row.content, prehashed);
           await db
             .update(schema.nodeRevisions)
             .set({
@@ -487,6 +503,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
     }
 
+    const blob = await storeRevisionBlob(row.content, prehashed);
     await db
       .insert(schema.nodeRevisions)
       .values({
@@ -936,15 +953,22 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           throw new ConflictError("Stale collaboration projection");
         }
 
+        collab?.markProjectedSeq(projected.id, targetGen, incomingSeq);
+        collab?.updateRoomMeta(projected.id, { contentVersion: projected.version });
         await recordRevision(projected, ctx, "update", { coalesce: true });
-        await search.indexNode({
+        const projectedSearchPayload = {
           id: projected.id,
           spaceId: projected.spaceId,
           type: projected.type,
           title: projected.title,
           content: projected.content,
           properties: parseProperties(projected.propertiesJson),
-        });
+        };
+        if (search.scheduleIndexNode) {
+          search.scheduleIndexNode(projectedSearchPayload);
+        } else {
+          await search.indexNode(projectedSearchPayload);
+        }
         await media.syncRefsForNode(projected.id, projected.content);
         if (onDocUpdated) {
           await onDocUpdated(projected.id, projected.content);
@@ -1081,6 +1105,13 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           return { updated: committed, nextProperties: computedProperties };
         },
       );
+
+      if (updated.type === "doc") {
+        collab?.updateRoomMeta(updated.id, {
+          contentVersion: updated.version,
+          isLocked: updated.isLocked,
+        });
+      }
 
       if (hasContentEdit) {
         await recordRevision(updated, ctx, "update", { coalesce: true });
@@ -1504,6 +1535,7 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         .where(inArray(schema.nodes.id, toDelete));
 
       for (const id of toDelete) {
+        collab?.invalidateRoom(id);
         await search.removeNode(id);
         await media.syncRefsForNode(id, "");
       }

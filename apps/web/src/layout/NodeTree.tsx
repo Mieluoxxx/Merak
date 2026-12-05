@@ -71,10 +71,11 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   createNode,
   deleteNode,
+  fetchNode,
   fetchSpaceTree,
   moveNode,
   updateNode,
@@ -359,6 +360,7 @@ interface SortableTreeBranchProps {
   dropIntent: DropIntent | null;
   invalidDropIds: ReadonlySet<string>;
   onSelect: (nodeId: string) => void;
+  onPrefetch?: (nodeId: string) => void;
   onToggleExpand: (nodeId: string) => void;
   onCreateChild: (parentId: string, type: NodeType) => void;
   onStartRename: (node: NodeTreeItemDto) => void;
@@ -375,6 +377,7 @@ function SortableTreeBranch({
   dropIntent,
   invalidDropIds,
   onSelect,
+  onPrefetch,
   onToggleExpand,
   onCreateChild,
   onStartRename,
@@ -436,6 +439,7 @@ function SortableTreeBranch({
         )}
 
         <TreeItemLabel
+          onMouseEnter={onPrefetch ? () => onPrefetch(node.id) : undefined}
           onClick={() => {
             onSelect(node.id);
             if (isFolder) {
@@ -564,6 +568,7 @@ function SortableTreeBranch({
                 dropIntent={dropIntent}
                 invalidDropIds={invalidDropIds}
                 onSelect={onSelect}
+                onPrefetch={onPrefetch}
                 onToggleExpand={onToggleExpand}
                 onCreateChild={onCreateChild}
                 onStartRename={onStartRename}
@@ -592,7 +597,7 @@ function detectDropIntent(event: DragOverEvent | DragMoveEvent): DropIntent {
   return "inside";
 }
 
-export function NodeTree({
+export const NodeTree = memo(function NodeTree({
   spaceId,
   nodes: providedNodes,
   selectedNodeId = null,
@@ -603,6 +608,17 @@ export function NodeTree({
   onNodeDeleted,
 }: NodeTreeProps) {
   const queryClient = useQueryClient();
+
+  const handlePrefetchNode = useCallback(
+    (nodeId: string) => {
+      void queryClient.prefetchQuery({
+        queryKey: workspaceQueryKeys.node(nodeId),
+        queryFn: () => fetchNode(nodeId),
+        staleTime: 30_000,
+      });
+    },
+    [queryClient],
+  );
 
   const treeQuery = useQuery({
     queryKey: workspaceQueryKeys.tree(spaceId),
@@ -911,6 +927,7 @@ export function NodeTree({
                   dropIntent={dropIntent}
                   invalidDropIds={invalidDropIds}
                   onSelect={(nodeId) => onSelectNode(nodeId, spaceId)}
+                  onPrefetch={handlePrefetchNode}
                   onToggleExpand={toggleExpand}
                   onCreateChild={(parentId, type) => handleCreateNode(parentId, type)}
                   onStartRename={(target) => {
@@ -1004,4 +1021,4 @@ export function NodeTree({
       </AlertDialog>
     </div>
   );
-}
+});

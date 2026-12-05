@@ -1,6 +1,11 @@
 import {
+  COLLAB_BIN_OP,
   type CollabPeerPresence,
   type CollabPresenceActivity,
+  decodeClientBinaryFrame,
+  encodeAwarenessBcastFrame,
+  encodeDocAckFrame,
+  encodeDocUpdateBcastFrame,
   type SpaceMemberRole,
   wsClientMessageSchema,
   type WsServerEvent,
@@ -19,7 +24,7 @@ import * as schema from "../db/schema.js";
 import type { AuthContext, RealtimeBroadcaster } from "../services/types.js";
 
 export interface WsClientSocket {
-  send(data: string): void;
+  send(data: string | Uint8Array<ArrayBuffer>): void;
   close?(code?: number, reason?: string): void;
 }
 
@@ -31,16 +36,19 @@ interface NodeRoomMember {
   state: CollabPresenceActivity;
   lastActiveAt: number;
   clientId?: number;
-  lastAwarenessUpdate?: string;
+  lastAwarenessBytes?: Uint8Array;
   editingTimer?: ReturnType<typeof setTimeout>;
 }
 
 type BufferedJoinEvent =
   | {
       kind: "update";
+      nodeId: string;
+      spaceId: string;
       collabGeneration: number;
       seq: number;
-      event: Extract<WsServerEvent, { type: "collab.sync.update" }>;
+      updateBytes: Uint8Array;
+      actorId: string;
     }
   | {
       kind: "reset";
@@ -51,6 +59,7 @@ type BufferedJoinEvent =
 interface ClientSession {
   clientKey: string;
   ctx: AuthContext;
+  binaryCollab: boolean;
   subscribedSpaces: Set<string>;
   joinedNodes: Map<string, NodeRoomMember>;
   joiningBuffers: Map<string, BufferedJoinEvent[]>;
@@ -85,6 +94,7 @@ const DEFAULT_COLLAB_COLORS = [
 const EDITING_IDLE_TIMEOUT_MS = 3_500;
 const AGENT_PRESENCE_TTL_MS = 4_000;
 const MAX_AWARENESS_BASE64_LENGTH = 64 * 1024;
+const AWARENESS_FLUSH_INTERVAL_MS = 33;
 
 function pickStableColor(seed: string): string {
   let hash = 0;
@@ -111,6 +121,17 @@ export class WsBroadcaster implements RealtimeBroadcaster {
   private readonly nodeRooms = new Map<string, Set<WsClientSocket>>();
   private readonly joiningRooms = new Map<string, Set<WsClientSocket>>();
   private readonly agentPresences = new Map<string, Map<string, AgentPresenceEntry>>();
+  private readonly pendingAwareness = new Map<
+    string,
+    {
+      spaceId: string;
+      timer: ReturnType<typeof setTimeout> | null;
+      updates: Map<WsClientSocket, Uint8Array>;
+    }
+  >();
+  private readonly nodeToAlias = new Map<string, number>();
+  private readonly aliasToNode = new Map<number, string>();
+  private nextRoomAlias = 1;
   private clientSeq = 0;
   private membershipChangeSeq = 0;
 
@@ -124,6 +145,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     const session: ClientSession = {
       clientKey: `ws-${this.clientSeq}`,
       ctx,
+      binaryCollab: false,
       subscribedSpaces: new Set(),
       joinedNodes: new Map(),
       joiningBuffers: new Map(),
@@ -436,6 +458,62 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     }
   }
 
+  private getOrCreateRoomAlias(nodeId: string): number {
+    const existing = this.nodeToAlias.get(nodeId);
+    if (existing !== undefined) return existing;
+
+    let attempts = 0;
+    while (attempts < 65_535) {
+      const candidate = this.nextRoomAlias;
+      this.nextRoomAlias = candidate >= 65_535 ? 1 : candidate + 1;
+      const mappedNode = this.aliasToNode.get(candidate);
+      if (!mappedNode || !this.nodeRooms.has(mappedNode)) {
+        if (mappedNode) {
+          this.nodeToAlias.delete(mappedNode);
+        }
+        this.nodeToAlias.set(nodeId, candidate);
+        this.aliasToNode.set(candidate, nodeId);
+        return candidate;
+      }
+      attempts += 1;
+    }
+    return 0;
+  }
+
+  async handleBinaryMessage(ws: WsClientSocket, rawBytes: Uint8Array): Promise<void> {
+    const session = this.clients.get(ws);
+    if (!session) return;
+    if (isTokenExpiredLocally(session.ctx)) {
+      this.disconnectRevokedTokenSocket(ws, "MCP token expired");
+      return;
+    }
+
+    const frame = decodeClientBinaryFrame(rawBytes);
+    if (!frame) return;
+
+    session.binaryCollab = true;
+    const nodeId = this.aliasToNode.get(frame.roomAlias);
+    if (!nodeId) return;
+
+    if (frame.op === COLLAB_BIN_OP.DOC_UPDATE) {
+      await this.processCollabSyncUpdate(ws, session, {
+        nodeId,
+        roomAlias: frame.roomAlias,
+        collabGeneration: frame.collabGeneration,
+        bytes: frame.payload,
+        seed: frame.seed,
+        batchId: frame.batchId,
+        binarySender: true,
+      });
+      return;
+    }
+
+    if (frame.op === COLLAB_BIN_OP.AWARENESS_PUT) {
+      if (frame.payload.byteLength > MAX_AWARENESS_BASE64_LENGTH) return;
+      this.processCollabAwareness(ws, session, nodeId, frame.clientId, Uint8Array.from(frame.payload));
+    }
+  }
+
   async handleMessage(ws: WsClientSocket, rawMessage: string): Promise<void> {
     const session = this.clients.get(ws);
     if (session && isTokenExpiredLocally(session.ctx)) {
@@ -494,10 +572,14 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       collabGeneration?: number;
       color?: string;
       clientId?: number;
+      binary?: boolean;
     },
   ): Promise<void> {
     const session = this.clients.get(ws);
     if (!session || !this.collab) return;
+    if (message.binary) {
+      session.binaryCollab = true;
+    }
 
     const seqBeforeJoin = this.membershipChangeSeq;
     const clientStateVector = message.stateVector
@@ -586,7 +668,11 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         room = new Set();
         this.nodeRooms.set(message.nodeId, room);
       }
+      const newlyAddedToRoom = !room.has(ws);
       room.add(ws);
+      if (newlyAddedToRoom) {
+        this.collab.onRoomMemberJoin(message.nodeId);
+      }
 
       const existingMember = session.joinedNodes.get(message.nodeId);
       const member: NodeRoomMember = existingMember ?? {
@@ -605,6 +691,8 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       if (message.clientId !== undefined) member.clientId = message.clientId;
       session.joinedNodes.set(message.nodeId, member);
 
+      const roomAlias = this.getOrCreateRoomAlias(message.nodeId);
+
       this.safeSend(
         ws,
         JSON.stringify({
@@ -616,6 +704,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
           collabGeneration: loaded.collabGeneration,
           latestSeq: loaded.latestSeq,
           projectedSeq: loaded.projectedSeq,
+          ...(roomAlias > 0 ? { roomAlias } : {}),
           update: loaded.update ? encodeBytesBase64(loaded.update) : null,
           stateVector: loaded.stateVector ? encodeBytesBase64(loaded.stateVector) : null,
           contentVersion: loaded.contentVersion,
@@ -627,7 +716,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         } satisfies WsServerEvent),
       );
 
-      // Replay all buffered updates from this generation (Postgres IDs can commit out-of-order; Yjs is idempotent).
+      // Replay all buffered updates from this generation (Yjs is idempotent).
       const bufferedUpdates = joinBuffer
         .filter(
           (entry): entry is Extract<BufferedJoinEvent, { kind: "update" }> =>
@@ -635,7 +724,25 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         )
         .sort((a, b) => a.seq - b.seq);
       for (const item of bufferedUpdates) {
-        this.safeSend(ws, JSON.stringify(item.event));
+        if (session.binaryCollab && roomAlias > 0) {
+          this.safeSend(
+            ws,
+            encodeDocUpdateBcastFrame(roomAlias, item.collabGeneration, item.seq, item.updateBytes),
+          );
+        } else {
+          this.safeSend(
+            ws,
+            JSON.stringify({
+              type: "collab.sync.update",
+              nodeId: item.nodeId,
+              spaceId: item.spaceId,
+              collabGeneration: item.collabGeneration,
+              seq: item.seq,
+              update: encodeBytesBase64(item.updateBytes),
+              actorId: item.actorId,
+            } satisfies WsServerEvent),
+          );
+        }
       }
 
       const bufferedReset = joinBuffer.find(
@@ -651,16 +758,20 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         if (peerWs === ws) continue;
         const peerSession = this.clients.get(peerWs);
         const peerMember = peerSession?.joinedNodes.get(message.nodeId);
-        if (peerMember?.lastAwarenessUpdate) {
-          this.safeSend(
-            ws,
-            JSON.stringify({
-              type: "collab.awareness.update",
-              nodeId: message.nodeId,
-              spaceId: loaded.spaceId,
-              update: peerMember.lastAwarenessUpdate,
-            } satisfies WsServerEvent),
-          );
+        if (peerMember?.lastAwarenessBytes) {
+          if (session.binaryCollab && roomAlias > 0) {
+            this.safeSend(ws, encodeAwarenessBcastFrame(roomAlias, peerMember.lastAwarenessBytes));
+          } else {
+            this.safeSend(
+              ws,
+              JSON.stringify({
+                type: "collab.awareness.update",
+                nodeId: message.nodeId,
+                spaceId: loaded.spaceId,
+                update: encodeBytesBase64(peerMember.lastAwarenessBytes),
+              } satisfies WsServerEvent),
+            );
+          }
         }
       }
 
@@ -685,11 +796,23 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     this.clearEditingTimer(member);
     session.joinedNodes.delete(nodeId);
 
+    const awarenessBucket = this.pendingAwareness.get(nodeId);
+    if (awarenessBucket) {
+      awarenessBucket.updates.delete(ws);
+    }
+
     const room = this.nodeRooms.get(nodeId);
     if (room) {
-      room.delete(ws);
+      const removed = room.delete(ws);
+      if (removed) {
+        this.collab?.onRoomMemberLeave(nodeId);
+      }
       if (room.size === 0) {
         this.nodeRooms.delete(nodeId);
+        if (awarenessBucket) {
+          if (awarenessBucket.timer) clearTimeout(awarenessBucket.timer);
+          this.pendingAwareness.delete(nodeId);
+        }
       } else {
         if (member.clientId !== undefined) {
           this.broadcastToNodeRoom(
@@ -735,10 +858,74 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       return;
     }
 
-    const result = await this.collab.pushDocUpdate(session.ctx, message.nodeId, bytes, {
+    const roomAlias = this.getOrCreateRoomAlias(message.nodeId);
+    await this.processCollabSyncUpdate(ws, session, {
+      nodeId: message.nodeId,
+      roomAlias,
       collabGeneration: message.collabGeneration,
+      bytes,
       seed: message.seed,
       contentVersion: message.contentVersion,
+      batchId: 0,
+      binarySender: false,
+      rawBase64: message.update,
+    });
+  }
+
+  private async processCollabSyncUpdate(
+    ws: WsClientSocket,
+    session: ClientSession,
+    input: {
+      nodeId: string;
+      roomAlias: number;
+      collabGeneration: number;
+      bytes: Uint8Array;
+      seed?: boolean;
+      contentVersion?: number;
+      batchId: number;
+      binarySender: boolean;
+      rawBase64?: string;
+    },
+  ): Promise<void> {
+    if (!this.collab) return;
+
+    const member = session.joinedNodes.get(input.nodeId);
+    const result = await this.collab.pushDocUpdate(session.ctx, input.nodeId, input.bytes, {
+      collabGeneration: input.collabGeneration,
+      seed: input.seed,
+      contentVersion: input.contentVersion,
+      joinedContext: member ? { spaceId: member.spaceId, role: member.role } : undefined,
+      onDurable: (durableSeq) => {
+        if (!this.clients.has(ws)) return;
+        if (input.binarySender && input.roomAlias > 0) {
+          this.safeSend(
+            ws,
+            encodeDocAckFrame(input.roomAlias, input.collabGeneration, durableSeq, input.batchId),
+          );
+          return;
+        }
+        this.safeSend(
+          ws,
+          JSON.stringify({
+            type: "collab.sync.ack",
+            nodeId: input.nodeId,
+            collabGeneration: input.collabGeneration,
+            seq: durableSeq,
+          } satisfies WsServerEvent),
+        );
+      },
+      onFailed: (code, errMessage) => {
+        if (!this.clients.has(ws)) return;
+        this.safeSend(
+          ws,
+          JSON.stringify({
+            type: "collab.error",
+            nodeId: input.nodeId,
+            code,
+            message: errMessage,
+          } satisfies WsServerEvent),
+        );
+      },
     });
 
     if (!result.ok) {
@@ -754,7 +941,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         ws,
         JSON.stringify({
           type: "collab.error",
-          nodeId: message.nodeId,
+          nodeId: input.nodeId,
           code: result.code,
           message: result.message,
         } satisfies WsServerEvent),
@@ -776,6 +963,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
           collabGeneration: result.collabGeneration,
           latestSeq: result.latestSeq,
           projectedSeq: result.projectedSeq,
+          ...(input.roomAlias > 0 ? { roomAlias: input.roomAlias } : {}),
           update: encodeBytesBase64(result.existingState),
           stateVector: encodeBytesBase64(result.existingStateVector),
           contentVersion: result.contentVersion,
@@ -786,41 +974,61 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       return;
     }
 
-    const member = session.joinedNodes.get(message.nodeId);
-    if (member && !message.seed) {
+    if (member && !input.seed) {
       this.markMemberEditing(member);
     }
 
-    this.safeSend(
-      ws,
-      JSON.stringify({
-        type: "collab.sync.ack",
-        nodeId: result.nodeId,
-        collabGeneration: result.collabGeneration,
-        seq: result.seq,
-      } satisfies WsServerEvent),
-    );
+    // RAM-first zero-copy relay to peers in the room.
+    const room = this.nodeRooms.get(input.nodeId);
+    if (room && room.size > 0) {
+      let binaryFrame: Uint8Array<ArrayBuffer> | null = null;
+      let jsonPayload: string | null = null;
+      for (const peerWs of [...room]) {
+        if (peerWs === ws) continue;
+        const peerSession = this.clients.get(peerWs);
+        if (!peerSession) continue;
+        if (isTokenExpiredLocally(peerSession.ctx)) {
+          this.disconnectRevokedTokenSocket(peerWs, "MCP token expired");
+          continue;
+        }
+        if (peerSession.binaryCollab && input.roomAlias > 0) {
+          binaryFrame ??= encodeDocUpdateBcastFrame(
+            input.roomAlias,
+            result.collabGeneration,
+            result.seq,
+            input.bytes,
+          );
+          this.safeSend(peerWs, binaryFrame);
+        } else {
+          jsonPayload ??= JSON.stringify({
+            type: "collab.sync.update",
+            nodeId: result.nodeId,
+            spaceId: result.spaceId,
+            collabGeneration: result.collabGeneration,
+            seq: result.seq,
+            update: input.rawBase64 ?? encodeBytesBase64(input.bytes),
+            actorId: session.ctx.userId,
+          } satisfies WsServerEvent);
+          this.safeSend(peerWs, jsonPayload);
+        }
+      }
+    }
 
-    const updateEvent: Extract<WsServerEvent, { type: "collab.sync.update" }> = {
-      type: "collab.sync.update",
-      nodeId: result.nodeId,
-      spaceId: result.spaceId,
-      collabGeneration: result.collabGeneration,
-      seq: result.seq,
-      update: message.update,
-      actorId: session.ctx.userId,
-    };
-    this.broadcastToNodeRoom(message.nodeId, updateEvent, ws);
-    this.bufferForJoiningRoom(
-      message.nodeId,
-      {
-        kind: "update",
-        collabGeneration: result.collabGeneration,
-        seq: result.seq,
-        event: updateEvent,
-      },
-      ws,
-    );
+    if (this.joiningRooms.has(input.nodeId)) {
+      this.bufferForJoiningRoom(
+        input.nodeId,
+        {
+          kind: "update",
+          nodeId: result.nodeId,
+          spaceId: result.spaceId,
+          collabGeneration: result.collabGeneration,
+          seq: result.seq,
+          updateBytes: Uint8Array.from(input.bytes),
+          actorId: session.ctx.userId,
+        },
+        ws,
+      );
+    }
   }
 
   private handleCollabAwarenessUpdate(
@@ -830,29 +1038,88 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     const session = this.clients.get(ws);
     if (!session) return;
     if (message.update.length > MAX_AWARENESS_BASE64_LENGTH) return;
+    const bytes = decodeBase64Bytes(message.update, MAX_AWARENESS_BASE64_LENGTH);
+    if (!bytes) return;
+    this.processCollabAwareness(ws, session, message.nodeId, message.clientId, bytes);
+  }
 
-    const member = session.joinedNodes.get(message.nodeId);
+  private processCollabAwareness(
+    ws: WsClientSocket,
+    session: ClientSession,
+    nodeId: string,
+    clientId: number,
+    bytes: Uint8Array,
+  ): void {
+    const member = session.joinedNodes.get(nodeId);
     if (!member) return;
 
-    const clientIdChanged = member.clientId !== message.clientId;
-    member.clientId = message.clientId;
-    member.lastAwarenessUpdate = message.update;
+    const clientIdChanged = member.clientId !== clientId;
+    member.clientId = clientId;
+    member.lastAwarenessBytes = bytes;
     member.lastActiveAt = Date.now();
 
     if (clientIdChanged) {
-      this.broadcastPresenceState(message.nodeId, member.spaceId);
+      this.broadcastPresenceState(nodeId, member.spaceId);
     }
 
-    this.broadcastToNodeRoom(
-      message.nodeId,
-      {
-        type: "collab.awareness.update",
-        nodeId: message.nodeId,
+    // Coalesce high-frequency cursor/selection awareness updates per sender at 30 Hz.
+    let bucket = this.pendingAwareness.get(nodeId);
+    if (!bucket) {
+      bucket = {
         spaceId: member.spaceId,
-        update: message.update,
-      },
-      ws,
-    );
+        timer: null,
+        updates: new Map(),
+      };
+      this.pendingAwareness.set(nodeId, bucket);
+    }
+    bucket.spaceId = member.spaceId;
+    bucket.updates.set(ws, bytes);
+    if (!bucket.timer) {
+      bucket.timer = setTimeout(() => {
+        const current = this.pendingAwareness.get(nodeId);
+        if (!current) return;
+        current.timer = null;
+        const batch = Array.from(current.updates.entries());
+        current.updates.clear();
+        if (batch.length === 0) {
+          this.pendingAwareness.delete(nodeId);
+          return;
+        }
+        const room = this.nodeRooms.get(nodeId);
+        const roomAlias = this.nodeToAlias.get(nodeId) ?? 0;
+        if (room && room.size > 0) {
+          for (const [senderWs, updateBytes] of batch) {
+            let binaryFrame: Uint8Array<ArrayBuffer> | null = null;
+            let jsonPayload: string | null = null;
+            for (const peerWs of [...room]) {
+              if (peerWs === senderWs) continue;
+              const peerSession = this.clients.get(peerWs);
+              if (!peerSession) continue;
+              if (isTokenExpiredLocally(peerSession.ctx)) {
+                this.disconnectRevokedTokenSocket(peerWs, "MCP token expired");
+                continue;
+              }
+              if (peerSession.binaryCollab && roomAlias > 0) {
+                binaryFrame ??= encodeAwarenessBcastFrame(roomAlias, updateBytes);
+                this.safeSend(peerWs, binaryFrame);
+              } else {
+                jsonPayload ??= JSON.stringify({
+                  type: "collab.awareness.update",
+                  nodeId,
+                  spaceId: current.spaceId,
+                  update: encodeBytesBase64(updateBytes),
+                } satisfies WsServerEvent);
+                this.safeSend(peerWs, jsonPayload);
+              }
+            }
+          }
+        }
+        if (current.updates.size === 0 && !current.timer) {
+          this.pendingAwareness.delete(nodeId);
+        }
+      }, AWARENESS_FLUSH_INTERVAL_MS);
+      bucket.timer.unref?.();
+    }
   }
 
   private handleCollabPresence(
@@ -1070,7 +1337,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     return this.spaceSubscribers.get(spaceId)?.size ?? 0;
   }
 
-  private safeSend(ws: WsClientSocket, payload: string): void {
+  private safeSend(ws: WsClientSocket, payload: string | Uint8Array<ArrayBuffer>): void {
     try {
       ws.send(payload);
     } catch {

@@ -179,7 +179,16 @@ export interface SearchService {
     content: string;
     properties?: NodeProperties;
   }): Promise<void> | void;
+  scheduleIndexNode?(node: {
+    id: string;
+    spaceId: string;
+    type: string;
+    title: string;
+    content: string;
+    properties?: NodeProperties;
+  }): void;
   removeNode(nodeId: string): Promise<void> | void;
+  flushPending?(): Promise<void> | void;
 }
 
 export interface McpTokenService {
@@ -190,6 +199,7 @@ export interface McpTokenService {
   ): Promise<{ token: McpTokenDto; rawToken: string }>;
   deleteToken(ctx: AuthContext, tokenId: string): Promise<void>;
   verifyRawToken(rawToken: string): Promise<AuthContext | null>;
+  flushLastUsed?(): Promise<void>;
 }
 
 export interface CommentService {

@@ -60,7 +60,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { memo, useMemo, useState, type FormEvent } from "react";
 import type { WorkbenchView } from "../features/agent/bridge.js";
 import {
   createNode,
@@ -372,7 +372,7 @@ const styles = stylex.create({
   },
 });
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   spaces,
   activeView,
   activeSpaceId,
@@ -877,4 +877,4 @@ export function Sidebar({
       </Dialog>
     </aside>
   );
-}
+});

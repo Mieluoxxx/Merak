@@ -6,6 +6,7 @@ import {
 } from "@merak/shared";
 import { MarkerType, type Edge as FlowEdge, type Node as FlowNode } from "@xyflow/react";
 import { resolveApiUrl } from "../lib/runtime-config.js";
+export { parseCanvasContent } from "./canvasParser.js";
 
 export const CANVAS_LOD_ZOOM_THRESHOLD = 0.65;
 
@@ -109,24 +110,6 @@ function parseHandleSide(handleId: string | null | undefined): CanvasSide | unde
 
 export function shouldActivateCanvasLod(zoom: number, isActivated: boolean): boolean {
   return isActivated && Number.isFinite(zoom) && zoom >= CANVAS_LOD_ZOOM_THRESHOLD;
-}
-
-export function parseCanvasContent(rawContent: string): JsonCanvasDocument {
-  const trimmed = rawContent.trim();
-  if (!trimmed) {
-    return { nodes: [], edges: [] };
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    const validated = jsonCanvasDocumentSchema.safeParse(parsed);
-    if (validated.success) {
-      return validated.data;
-    }
-    return { nodes: [], edges: [] };
-  } catch {
-    return { nodes: [], edges: [] };
-  }
 }
 
 function toFlowNode(node: CanvasNode): MerakFlowNode {

@@ -1,8 +1,10 @@
 import { serve } from "@hono/node-server";
 import { createServerApp } from "./app.js";
+import { initNativeCollabEngine } from "./collab/index.js";
 import { closeDatabase, ensureDatabaseReady } from "./db/client.js";
 import { env } from "./env.js";
 
+const collabEngine = initNativeCollabEngine();
 await ensureDatabaseReady();
 const { app, nodeWs, services } = createServerApp();
 await services.search.ensureReady?.();
@@ -17,7 +19,7 @@ const server = serve(
   },
   (info) => {
     console.log(
-      `[merak:server] listening on http://${env.HOST}:${info.port} (${env.NODE_ENV}, db=${env.DB_PROVIDER}, storage=${env.STORAGE_PROVIDER})`,
+      `[merak:server] listening on http://${env.HOST}:${info.port} (${env.NODE_ENV}, db=${env.DB_PROVIDER}, storage=${env.STORAGE_PROVIDER}, collab=${collabEngine.engine}:${collabEngine.info})`,
     );
     if (env.SERVE_STATIC && env.STATIC_DIR) {
       console.log(`[merak:server] serving static web UI from ${env.STATIC_DIR}`);
@@ -55,9 +57,14 @@ function gracefulShutdown(signal: string): void {
   forceExitTimer.unref();
 
   server.close(() => {
-    void closeDatabase()
+    void Promise.allSettled([
+      services.collab.flushAllAndShutdown?.(),
+      services.search.flushPending?.(),
+      services.mcpTokens.flushLastUsed?.(),
+    ])
+      .then(() => closeDatabase())
       .catch((err) => {
-        console.error("[merak:server] error closing database:", err);
+        console.error("[merak:server] error during shutdown flush/close:", err);
       })
       .finally(() => {
         clearTimeout(forceExitTimer);

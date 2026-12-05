@@ -1,7 +1,11 @@
 import {
   API_ROUTES,
+  COLLAB_BIN_MAGIC,
+  COLLAB_BIN_OP,
   type CollabPeerPresence,
   type CollabPresenceActivity,
+  type DecodedServerBinaryFrame,
+  decodeServerBinaryFrame,
   type NodeDetailDto,
   wsClientMessageSchema,
   wsServerEventSchema,
@@ -21,6 +25,8 @@ import {
 } from "react";
 import { workspaceQueryKeys } from "../features/api/workspace-api.js";
 import type { StaleConflictEvent } from "../layout/StaleConflictBanner.js";
+import { collabDocCache } from "./collab-cache.js";
+import { useRealtimeStore, type WsConnectionState } from "./realtime-store.js";
 import { resolveWsBaseUrl } from "./runtime-config.js";
 
 export {
@@ -28,16 +34,16 @@ export {
   type StaleConflictBannerProps,
   type StaleConflictEvent,
 } from "../layout/StaleConflictBanner.js";
-
-export type WsConnectionState = "idle" | "connecting" | "open" | "reconnecting" | "closed";
+export { useRealtimeStore, type WsConnectionState } from "./realtime-store.js";
 
 export interface WebSocketLike {
   readonly readyState: number;
+  binaryType?: string;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onerror: ((event: unknown) => void) | null;
   onclose: ((event: unknown) => void) | null;
-  send(data: string): void;
+  send(data: string | Uint8Array | ArrayBuffer): void;
   close(code?: number, reason?: string): void;
 }
 
@@ -46,9 +52,15 @@ export type WebSocketFactory = (url: string) => WebSocketLike;
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 
+interface PendingCollabItem {
+  bytes: Uint8Array;
+  inFlight: boolean;
+  batchId: number;
+}
+
 interface PendingCollabQueueEntry {
   collabGeneration: number;
-  items: Array<{ bytes: Uint8Array; inFlight: boolean }>;
+  items: PendingCollabItem[];
 }
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
@@ -106,9 +118,13 @@ export class MerakWsClient {
 
   private readonly subscribedSpaces = new Set<string>();
   private readonly eventListeners = new Set<(event: WsServerEvent) => void>();
+  private readonly binaryListeners = new Set<(frame: DecodedServerBinaryFrame) => void>();
   private readonly stateListeners = new Set<(state: WsConnectionState) => void>();
   private readonly activeCollabGenerations = new Map<string, number>();
   private readonly pendingCollabUpdates = new Map<string, PendingCollabQueueEntry>();
+  private readonly nodeToRoomAlias = new Map<string, number>();
+  private readonly roomAliasToNode = new Map<number, string>();
+  private nextBatchId = 1;
 
   constructor(options: MerakWsClientOptions = {}) {
     this.url = options.url ?? resolveWsUrl(API_ROUTES.ws);
@@ -126,6 +142,39 @@ export class MerakWsClient {
 
   getSubscribedSpaces(): string[] {
     return [...this.subscribedSpaces];
+  }
+
+  allocateBatchId(): number {
+    const id = this.nextBatchId;
+    this.nextBatchId = id >= 0x7fff_ffff ? 1 : id + 1;
+    return id;
+  }
+
+  getRoomAlias(nodeId: string): number | null {
+    return this.nodeToRoomAlias.get(nodeId) ?? null;
+  }
+
+  resolveNodeIdByAlias(roomAlias: number): string | null {
+    return this.roomAliasToNode.get(roomAlias) ?? null;
+  }
+
+  setRoomAlias(nodeId: string, roomAlias: number): void {
+    const prevAlias = this.nodeToRoomAlias.get(nodeId);
+    if (prevAlias !== undefined && prevAlias !== roomAlias) {
+      this.roomAliasToNode.delete(prevAlias);
+    }
+    this.nodeToRoomAlias.set(nodeId, roomAlias);
+    this.roomAliasToNode.set(roomAlias, nodeId);
+  }
+
+  clearRoomAlias(nodeId: string): void {
+    const prevAlias = this.nodeToRoomAlias.get(nodeId);
+    if (prevAlias !== undefined) {
+      this.nodeToRoomAlias.delete(nodeId);
+      if (this.roomAliasToNode.get(prevAlias) === nodeId) {
+        this.roomAliasToNode.delete(prevAlias);
+      }
+    }
   }
 
   connect(): void {
@@ -169,6 +218,7 @@ export class MerakWsClient {
 
   private attachSocket(targetUrl: string): void {
     const ws = this.createWebSocket(targetUrl);
+    ws.binaryType = "arraybuffer";
     this.socket = ws;
 
     ws.onopen = () => {
@@ -178,11 +228,25 @@ export class MerakWsClient {
       for (const spaceId of this.subscribedSpaces) {
         this.sendMessage({ type: "subscribe", spaceId });
       }
-      this.flushPendingCollabUpdates();
+      // Transition to "open" FIRST so active room providers send collab.join before any updates flush.
       this.setState("open");
+      this.flushBackgroundPendingCollabUpdates();
     };
 
     ws.onmessage = (msg) => {
+      if (msg.data instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(msg.data);
+        if (bytes.byteLength >= 4 && bytes[0] === COLLAB_BIN_MAGIC) {
+          const frame = decodeServerBinaryFrame(bytes);
+          if (!frame) return;
+          this.handleBinaryQueueFrame(frame);
+          for (const listener of this.binaryListeners) {
+            listener(frame);
+          }
+        }
+        return;
+      }
+
       if (typeof msg.data !== "string") return;
       let parsedJson: unknown;
       try {
@@ -206,6 +270,8 @@ export class MerakWsClient {
       if (this.socket !== ws) return;
       this.socket = null;
       this.stopHeartbeat();
+      this.nodeToRoomAlias.clear();
+      this.roomAliasToNode.clear();
       this.markPendingCollabNotInFlight();
       if (this.manuallyClosed) {
         this.setState("closed");
@@ -234,6 +300,8 @@ export class MerakWsClient {
         // ignore close errors on already-closing sockets
       }
     }
+    this.nodeToRoomAlias.clear();
+    this.roomAliasToNode.clear();
     this.pendingCollabUpdates.clear();
     this.activeCollabGenerations.clear();
     this.setState("closed");
@@ -256,19 +324,20 @@ export class MerakWsClient {
     collabGeneration: number,
     bytes: Uint8Array,
     inFlight: boolean,
+    batchId = 0,
   ): void {
     const existing = this.pendingCollabUpdates.get(nodeId);
     if (!existing || collabGeneration > existing.collabGeneration) {
       this.pendingCollabUpdates.set(nodeId, {
         collabGeneration,
-        items: [{ bytes, inFlight }],
+        items: [{ bytes, inFlight, batchId }],
       });
       return;
     }
     if (collabGeneration < existing.collabGeneration) {
       return;
     }
-    existing.items.push({ bytes, inFlight });
+    existing.items.push({ bytes, inFlight, batchId });
   }
 
   hasPendingCollabUpdates(nodeId: string, collabGeneration?: number): boolean {
@@ -291,6 +360,25 @@ export class MerakWsClient {
     return Y.mergeUpdates(existing.items.map((item) => item.bytes));
   }
 
+  /**
+   * Drains non-in-flight queued updates for a node (used by active providers right after collab.sync.state).
+   */
+  takeUnsentCollabUpdate(nodeId: string, collabGeneration: number): Uint8Array | null {
+    const existing = this.pendingCollabUpdates.get(nodeId);
+    if (!existing || existing.collabGeneration !== collabGeneration || existing.items.length === 0) {
+      return null;
+    }
+    const unsent = existing.items.filter((item) => !item.inFlight);
+    if (unsent.length === 0) return null;
+    existing.items = existing.items.filter((item) => item.inFlight);
+    if (existing.items.length === 0) {
+      this.pendingCollabUpdates.delete(nodeId);
+    }
+    return unsent.length === 1
+      ? unsent[0]!.bytes
+      : Y.mergeUpdates(unsent.map((item) => item.bytes));
+  }
+
   clearPendingCollabUpdates(nodeId: string, maxGeneration?: number): void {
     const existing = this.pendingCollabUpdates.get(nodeId);
     if (!existing) return;
@@ -307,8 +395,15 @@ export class MerakWsClient {
     }
   }
 
-  private flushPendingCollabUpdates(): void {
+  /**
+   * Flushes queued offline edits for background nodes that no longer have a mounted provider.
+   * Currently mounted providers flush their own offline updates immediately after collab.sync.state.
+   */
+  private flushBackgroundPendingCollabUpdates(): void {
     for (const [nodeId, entry] of [...this.pendingCollabUpdates.entries()]) {
+      if (this.activeCollabGenerations.has(nodeId)) {
+        continue;
+      }
       if (entry.items.length === 0) {
         this.pendingCollabUpdates.delete(nodeId);
         continue;
@@ -323,11 +418,43 @@ export class MerakWsClient {
         collabGeneration: entry.collabGeneration,
         update: encodeBytesToBase64(merged),
       });
-      entry.items = [{ bytes: merged, inFlight: sent }];
+      entry.items = [{ bytes: merged, inFlight: sent, batchId: 0 }];
+    }
+  }
+
+  private handleBinaryQueueFrame(frame: DecodedServerBinaryFrame): void {
+    if (frame.op !== COLLAB_BIN_OP.DOC_ACK) return;
+    const nodeId = this.roomAliasToNode.get(frame.roomAlias);
+    if (!nodeId) return;
+    const entry = this.pendingCollabUpdates.get(nodeId);
+    if (!entry || entry.collabGeneration !== frame.collabGeneration) return;
+
+    if (frame.batchId > 0) {
+      const idx = entry.items.findIndex((item) => item.batchId === frame.batchId);
+      if (idx >= 0) {
+        entry.items.splice(idx, 1);
+      } else {
+        const fallbackIdx = entry.items.findIndex((item) => item.inFlight);
+        if (fallbackIdx >= 0) entry.items.splice(fallbackIdx, 1);
+      }
+    } else {
+      const idx = entry.items.findIndex((item) => item.inFlight);
+      if (idx >= 0) entry.items.splice(idx, 1);
+    }
+
+    if (entry.items.length === 0) {
+      this.pendingCollabUpdates.delete(nodeId);
     }
   }
 
   private handleCollabQueueEvent(event: WsServerEvent): void {
+    if (event.type === "collab.sync.state") {
+      if (event.roomAlias) {
+        this.setRoomAlias(event.nodeId, event.roomAlias);
+      }
+      return;
+    }
+
     if (event.type === "collab.sync.ack") {
       const entry = this.pendingCollabUpdates.get(event.nodeId);
       if (!entry || entry.collabGeneration !== event.collabGeneration) return;
@@ -388,11 +515,28 @@ export class MerakWsClient {
     };
   }
 
+  onBinaryFrame(listener: (frame: DecodedServerBinaryFrame) => void): () => void {
+    this.binaryListeners.add(listener);
+    return () => {
+      this.binaryListeners.delete(listener);
+    };
+  }
+
   onStateChange(listener: (state: WsConnectionState) => void): () => void {
     this.stateListeners.add(listener);
     return () => {
       this.stateListeners.delete(listener);
     };
+  }
+
+  sendBinary(bytes: Uint8Array): boolean {
+    if (!this.socket || this.socket.readyState !== WS_OPEN) return false;
+    try {
+      this.socket.send(bytes);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   sendMessage(message: WsClientMessage): boolean {
@@ -514,12 +658,16 @@ export function invalidateQueriesForWsEvent(
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.tree(event.spaceId) });
       break;
     case "node.updated":
-      void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.tree(event.spaceId) });
+      // Collab content projections never change tree titles, icons, or hierarchy; skip tree refetch.
+      if (event.source !== "collab") {
+        void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.tree(event.spaceId) });
+      }
       if (options?.skipNodeInvalidationId !== event.nodeId) {
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.node(event.nodeId) });
       }
       break;
     case "node.deleted":
+      collabDocCache.evict(event.nodeId);
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.tree(event.spaceId) });
       if (options?.skipNodeInvalidationId !== event.nodeId) {
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.node(event.nodeId) });
@@ -556,20 +704,16 @@ export interface CollabCurrentUser {
 
 export interface WorkspaceRealtimeContextValue {
   wsClient: MerakWsClient | null;
-  connectionState: WsConnectionState;
   currentUser: CollabCurrentUser | null;
   activeNodeId: string | null;
-  activeNodePeers: readonly CollabPeerPresence[];
   reportPresenceActivity: (nodeId: string, state: CollabPresenceActivity) => void;
   requestNodeResync: (nodeId: string) => void;
 }
 
 export const WorkspaceRealtimeContext = createContext<WorkspaceRealtimeContextValue>({
   wsClient: null,
-  connectionState: "idle",
   currentUser: null,
   activeNodeId: null,
-  activeNodePeers: [],
   reportPresenceActivity: () => {},
   requestNodeResync: () => {},
 });
@@ -590,10 +734,6 @@ export interface UseWorkspaceRealtimeOptions extends EditingSessionContext {
 
 export interface UseWorkspaceRealtimeResult {
   wsClient: MerakWsClient | null;
-  connectionState: WsConnectionState;
-  lastEvent: WsServerEvent | null;
-  conflictEvent: StaleConflictEvent | null;
-  activeNodePeers: readonly CollabPeerPresence[];
   dismissConflict: () => void;
   reloadRemote: () => Promise<void>;
   reportPresenceActivity: (nodeId: string, state: CollabPresenceActivity) => void;
@@ -621,10 +761,6 @@ export function useWorkspaceRealtime(
 
   const queryClient = useQueryClient();
   const [wsClient, setWsClient] = useState<MerakWsClient | null>(null);
-  const [connectionState, setConnectionState] = useState<WsConnectionState>("idle");
-  const [lastEvent, setLastEvent] = useState<WsServerEvent | null>(null);
-  const [conflictEvent, setConflictEvent] = useState<StaleConflictEvent | null>(null);
-  const [activeNodePeers, setActiveNodePeers] = useState<CollabPeerPresence[]>([]);
 
   const clientRef = useRef<MerakWsClient | null>(null);
   const editingRef = useRef<EditingSessionContext>({
@@ -654,19 +790,18 @@ export function useWorkspaceRealtime(
   resolveUrlRef.current = resolveUrl;
   const hasResolveUrl = Boolean(resolveUrl);
 
-  // Clear conflict and stale peers when navigating to a different node.
+  // Clear conflict and stale peers when navigating to a different node without re-rendering host shell.
   useEffect(() => {
-    setConflictEvent((prev) => (prev && prev.nodeId !== editingNodeId ? null : prev));
-    setActiveNodePeers([]);
+    useRealtimeStore.getState().clearConflictIfDifferentNode(editingNodeId);
   }, [editingNodeId]);
 
   const stableSpaceKey = useMemo(() => [...new Set(spaceIds)].sort().join("|"), [spaceIds]);
 
   useEffect(() => {
     if (!enabled) {
-      setConnectionState("idle");
+      useRealtimeStore.getState().setConnectionState("idle");
+      useRealtimeStore.getState().setActiveNodePeers([]);
       setWsClient(null);
-      setActiveNodePeers([]);
       return;
     }
 
@@ -680,18 +815,21 @@ export function useWorkspaceRealtime(
     setWsClient(client);
 
     const unsubState = client.onStateChange((state) => {
-      setConnectionState(state);
+      const store = useRealtimeStore.getState();
+      store.setConnectionState(state);
       if (state !== "open") {
-        setActiveNodePeers([]);
+        store.setActiveNodePeers([]);
       }
     });
 
     const unsubEvent = client.onEvent((event) => {
-      setLastEvent(event);
+      if (event.type === "pong") {
+        return;
+      }
 
       if (event.type === "collab.presence.state") {
         if (event.nodeId === editingRef.current.editingNodeId) {
-          setActiveNodePeers(event.peers);
+          useRealtimeStore.getState().setActiveNodePeers(event.peers);
         }
         onEventRef.current?.(event);
         return;
@@ -703,6 +841,7 @@ export function useWorkspaceRealtime(
           onEventRef.current?.(event);
           return;
         }
+        collabDocCache.evict(event.nodeId);
         client.clearPendingCollabUpdates(event.nodeId, event.collabGeneration - 1);
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.node(event.nodeId) });
         if (event.nodeId === editingRef.current.editingNodeId) {
@@ -730,20 +869,18 @@ export function useWorkspaceRealtime(
         event.nodeId === editingRef.current.editingNodeId &&
         Boolean(editingRef.current.currentUserId) &&
         event.actorId === editingRef.current.currentUserId;
-      // Only suppress node refetch for CRDT content projections so title/lock/property edits refresh live.
       const isActiveCollabProjection =
         event.type === "node.updated" &&
         event.nodeId === editingRef.current.editingNodeId &&
         event.source === "collab";
 
       if (conflict) {
-        setConflictEvent(conflict);
+        useRealtimeStore.getState().setConflictEvent(conflict);
         invalidateQueriesForWsEvent(queryClient, event, {
           skipNodeInvalidationId: conflict.nodeId,
         });
       } else if (isOwnNodeUpdate || isActiveCollabProjection) {
         if (event.type === "node.updated") {
-          // Keep cached node version current on CRDT projections so subsequent title/metadata saves do not hit 409.
           queryClient.setQueryData<NodeDetailDto | null>(
             workspaceQueryKeys.node(event.nodeId),
             (prev) =>
@@ -781,12 +918,12 @@ export function useWorkspaceRealtime(
   }, [enabled, stableSpaceKey]);
 
   const dismissConflict = useCallback(() => {
-    setConflictEvent(null);
+    useRealtimeStore.getState().setConflictEvent(null);
   }, []);
 
   const reloadRemote = useCallback(async () => {
-    const current = conflictEvent;
-    setConflictEvent(null);
+    const current = useRealtimeStore.getState().conflictEvent;
+    useRealtimeStore.getState().setConflictEvent(null);
     if (!current) return;
 
     await Promise.all([
@@ -794,7 +931,7 @@ export function useWorkspaceRealtime(
       queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.node(current.nodeId) }),
     ]);
     await onReloadNode?.(current.nodeId);
-  }, [conflictEvent, onReloadNode, queryClient]);
+  }, [onReloadNode, queryClient]);
 
   const reportPresenceActivity = useCallback(
     (nodeId: string, state: CollabPresenceActivity) => {
@@ -810,10 +947,6 @@ export function useWorkspaceRealtime(
 
   return {
     wsClient,
-    connectionState,
-    lastEvent,
-    conflictEvent,
-    activeNodePeers,
     dismissConflict,
     reloadRemote,
     reportPresenceActivity,

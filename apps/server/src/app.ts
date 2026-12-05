@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { NodeWebSocket } from "@hono/node-ws";
 import { API_ROUTES } from "@merak/shared";
@@ -11,6 +12,7 @@ import { cors } from "hono/cors";
 import type pg from "pg";
 import { ZodError } from "zod";
 import { auth, type AuthInstance, type MerakDb } from "./auth/index.js";
+import { initNativeCollabEngine } from "./collab/index.js";
 import {
   checkDatabaseHealth,
   db,
@@ -57,6 +59,7 @@ export function createServerApp(options?: CreateAppOptions): {
   nodeWs?: NodeWebSocket;
   services: CreatedAppServices;
 } {
+  initNativeCollabEngine();
   const app = new Hono();
   const sqliteInstance = options?.sqlite !== undefined ? options.sqlite : sqlite;
   const pgPoolInstance = options?.pgPool !== undefined ? options.pgPool : pgPool;
@@ -280,6 +283,61 @@ export function createServerApp(options?: CreateAppOptions): {
   if (shouldServeStatic && env.STATIC_DIR) {
     const staticDir = env.STATIC_DIR;
     const indexHtml = fs.readFileSync(path.join(staticDir, "index.html"), "utf8");
+    const indexHtmlBuf = Buffer.from(indexHtml, "utf8");
+    const indexHtmlBr = brotliCompressSync(indexHtmlBuf, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 },
+    });
+    const indexHtmlGz = gzipSync(indexHtmlBuf, { level: 6 });
+
+    const COMPRESSIBLE_EXT_RE = /\.(?:js|mjs|css|html|svg|json|map|txt|xml)$/i;
+    const ASSET_MIME_BY_EXT: Record<string, string> = {
+      ".js": "application/javascript; charset=utf-8",
+      ".mjs": "application/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".json": "application/json; charset=utf-8",
+      ".html": "text/html; charset=utf-8",
+      ".txt": "text/plain; charset=utf-8",
+      ".map": "application/json; charset=utf-8",
+    };
+    interface CachedStaticAsset {
+      contentType: string;
+      raw: Buffer;
+      br?: Buffer;
+      gz?: Buffer;
+    }
+    const compressedAssetCache = new Map<string, CachedStaticAsset>();
+    const MAX_CACHED_STATIC_ASSETS = 200;
+
+    const getCachedAsset = (relPath: string): CachedStaticAsset | null => {
+      const cached = compressedAssetCache.get(relPath);
+      if (cached) return cached;
+      const resolvedRoot = path.resolve(staticDir);
+      const resolvedFile = path.resolve(resolvedRoot, relPath.replace(/^\/+/, ""));
+      if (!resolvedFile.startsWith(`${resolvedRoot}${path.sep}`)) return null;
+      if (!fs.existsSync(resolvedFile)) return null;
+      const stat = fs.statSync(resolvedFile);
+      if (!stat.isFile() || stat.size > 12 * 1024 * 1024) return null;
+      const ext = path.extname(resolvedFile).toLowerCase();
+      const contentType = ASSET_MIME_BY_EXT[ext];
+      if (!contentType) return null;
+
+      const raw = fs.readFileSync(resolvedFile);
+      const entry: CachedStaticAsset = { contentType, raw };
+      if (raw.byteLength >= 1024) {
+        entry.br = brotliCompressSync(raw, {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 },
+        });
+        entry.gz = gzipSync(raw, { level: 6 });
+      }
+      if (compressedAssetCache.size >= MAX_CACHED_STATIC_ASSETS) {
+        const oldest = compressedAssetCache.keys().next().value;
+        if (oldest) compressedAssetCache.delete(oldest);
+      }
+      compressedAssetCache.set(relPath, entry);
+      return entry;
+    };
+
     const staticMiddleware = serveStatic({
       root: staticDir,
     });
@@ -294,6 +352,40 @@ export function createServerApp(options?: CreateAppOptions): {
         await next();
         return;
       }
+
+      // Serve hashed /assets/* JS/CSS/SVG with cached Brotli/Gzip compression to cut cold-load transfer ~73%.
+      if (
+        (c.req.method === "GET" || c.req.method === "HEAD") &&
+        c.req.path.startsWith("/assets/") &&
+        COMPRESSIBLE_EXT_RE.test(c.req.path)
+      ) {
+        const asset = getCachedAsset(c.req.path);
+        if (asset) {
+          const acceptEncoding = (c.req.header("accept-encoding") ?? "").toLowerCase();
+          let body: Buffer = asset.raw;
+          let encoding: string | null = null;
+          if (asset.br && acceptEncoding.includes("br")) {
+            body = asset.br;
+            encoding = "br";
+          } else if (asset.gz && acceptEncoding.includes("gzip")) {
+            body = asset.gz;
+            encoding = "gzip";
+          }
+          const headers: Record<string, string> = {
+            "Content-Type": asset.contentType,
+            "Cache-Control": "public, max-age=31536000, immutable",
+            Vary: "Accept-Encoding",
+          };
+          if (encoding) {
+            headers["Content-Encoding"] = encoding;
+          }
+          return new Response(c.req.method === "HEAD" ? null : new Uint8Array(body), {
+            status: 200,
+            headers,
+          });
+        }
+      }
+
       const res = await staticMiddleware(c, next);
       const targetRes = res instanceof Response ? res : c.res;
       if (targetRes && !targetRes.headers.has("Cache-Control")) {
@@ -318,8 +410,32 @@ export function createServerApp(options?: CreateAppOptions): {
       ) {
         return c.json({ error: "Not Found" }, 404);
       }
+      const acceptEncoding = (c.req.header("accept-encoding") ?? "").toLowerCase();
+      if (acceptEncoding.includes("br")) {
+        return new Response(new Uint8Array(indexHtmlBr), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Encoding": "br",
+            "Cache-Control": "no-cache",
+            Vary: "Accept-Encoding",
+          },
+        });
+      }
+      if (acceptEncoding.includes("gzip")) {
+        return new Response(new Uint8Array(indexHtmlGz), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Encoding": "gzip",
+            "Cache-Control": "no-cache",
+            Vary: "Accept-Encoding",
+          },
+        });
+      }
       return c.html(indexHtml, 200, {
         "Cache-Control": "no-cache",
+        Vary: "Accept-Encoding",
       });
     });
   }

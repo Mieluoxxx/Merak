@@ -133,7 +133,7 @@ import { getCollabColorForUser, MerakYjsProvider } from "../lib/collab-provider.
 import { useWorkspaceRealtimeContext } from "../lib/ws.js";
 import { MerakFilePanel } from "./MerakFilePanel.js";
 import { MerakSideMenu } from "./MerakSideMenu.js";
-import { parseCanvasContent } from "./canvasHelpers.js";
+import { parseCanvasContent } from "./canvasParser.js";
 import "./editors.css";
 import { countActiveExcalidrawElements, parseExcalidrawContent } from "./excalidrawHelpers.js";
 import {
@@ -1131,11 +1131,17 @@ function MarkdownEditorInner({
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
-  const [isCollabSynced, setIsCollabSynced] = useState(!collabProvider);
+  const [isCollabSynced, setIsCollabSynced] = useState(
+    !collabProvider || Boolean(collabProvider.warmFromCache),
+  );
   const [isCollabReady, setIsCollabReady] = useState(!collabProvider);
   const isCollabReadyRef = useRef(!collabProvider);
   isCollabReadyRef.current = isCollabReady;
   const pendingLocalProjectionRef = useRef(false);
+  const lastCommittedSeqRef = useRef<{ collabGeneration: number; seq: number } | null>(null);
+  const projectionDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const projectionMaxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tocSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const effectiveReadOnly = readOnly || (Boolean(collabProvider) && !isCollabReady);
 
   const onUploadMediaRef = useRef(onUploadMedia);
@@ -1220,11 +1226,39 @@ function MarkdownEditorInner({
     [collaborationExtension],
   );
 
-  const syncTocHeadings = useCallback(() => {
+  const syncTocHeadingsImmediate = useCallback(() => {
     setDocRevision((rev) => rev + 1);
     const next = extractDocumentHeadings(editor.document as readonly BlockTextLike[]);
     setTocHeadings((prev) => (areTocHeadingsEqual(prev, next) ? prev : next));
   }, [editor]);
+
+  // Debounce TOC extraction & comment revision notifications so rapid typing does 0 React state updates per keystroke.
+  const syncTocHeadings = useCallback(() => {
+    if (tocSyncTimerRef.current !== null) {
+      clearTimeout(tocSyncTimerRef.current);
+    }
+    tocSyncTimerRef.current = setTimeout(() => {
+      tocSyncTimerRef.current = null;
+      syncTocHeadingsImmediate();
+    }, 250);
+  }, [syncTocHeadingsImmediate]);
+
+  useEffect(() => {
+    return () => {
+      if (tocSyncTimerRef.current !== null) {
+        clearTimeout(tocSyncTimerRef.current);
+        tocSyncTimerRef.current = null;
+      }
+      if (projectionDebounceTimerRef.current !== null) {
+        clearTimeout(projectionDebounceTimerRef.current);
+        projectionDebounceTimerRef.current = null;
+      }
+      if (projectionMaxWaitTimerRef.current !== null) {
+        clearTimeout(projectionMaxWaitTimerRef.current);
+        projectionMaxWaitTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const getCommentDocumentBlocks = useCallback(
     () =>
@@ -1247,6 +1281,44 @@ function MarkdownEditorInner({
       }
     },
     [editor],
+  );
+
+  const flushScheduledProjection = useCallback(() => {
+    if (projectionDebounceTimerRef.current !== null) {
+      clearTimeout(projectionDebounceTimerRef.current);
+      projectionDebounceTimerRef.current = null;
+    }
+    if (projectionMaxWaitTimerRef.current !== null) {
+      clearTimeout(projectionMaxWaitTimerRef.current);
+      projectionMaxWaitTimerRef.current = null;
+    }
+    if (!pendingLocalProjectionRef.current || !lastCommittedSeqRef.current) return;
+    const { collabGeneration, seq } = lastCommittedSeqRef.current;
+    pendingLocalProjectionRef.current = false;
+    emitCommittedProjection(collabGeneration, seq);
+  }, [emitCommittedProjection]);
+
+  const scheduleCommittedProjection = useCallback(
+    (collabGeneration: number, seq: number) => {
+      lastCommittedSeqRef.current = { collabGeneration, seq };
+      if (!pendingLocalProjectionRef.current) return;
+
+      if (projectionDebounceTimerRef.current !== null) {
+        clearTimeout(projectionDebounceTimerRef.current);
+      }
+      projectionDebounceTimerRef.current = setTimeout(() => {
+        projectionDebounceTimerRef.current = null;
+        flushScheduledProjection();
+      }, 1_500);
+
+      if (projectionMaxWaitTimerRef.current === null) {
+        projectionMaxWaitTimerRef.current = setTimeout(() => {
+          projectionMaxWaitTimerRef.current = null;
+          flushScheduledProjection();
+        }, 8_000);
+      }
+    },
+    [flushScheduledProjection],
   );
 
   // In CRDT mode, connect the Yjs provider once the BlockNote editor is mounted so seed/remote sync has zero race conditions.
@@ -1285,8 +1357,7 @@ function MarkdownEditorInner({
       },
       onSynced: (info) => {
         setIsCollabSynced(true);
-        syncTocHeadings();
-        lastEmittedMarkdownRef.current = serializeEditorToMerakMarkdown(editor);
+        syncTocHeadingsImmediate();
         const writable = !readOnlyRef.current && !info.isLocked && info.role !== "viewer";
         if (info.hadPendingOffline && writable) {
           pendingLocalProjectionRef.current = true;
@@ -1297,21 +1368,30 @@ function MarkdownEditorInner({
         }
       },
       onCommittedSeq: ({ collabGeneration, seq }) => {
-        if (!pendingLocalProjectionRef.current) return;
-        pendingLocalProjectionRef.current = false;
-        emitCommittedProjection(collabGeneration, seq);
+        scheduleCommittedProjection(collabGeneration, seq);
       },
       onRemoteUpdateApplied: ({ collabGeneration, seq }) => {
         syncTocHeadings();
-        const mergedMarkdown = serializeEditorToMerakMarkdown(editor);
-        lastEmittedMarkdownRef.current = mergedMarkdown;
-        // Refresh any pending local projection with the newly merged CRDT state & higher seq so REST never regresses.
         if (pendingLocalProjectionRef.current && !readOnlyRef.current) {
-          emitCommittedProjection(collabGeneration, seq);
+          scheduleCommittedProjection(collabGeneration, seq);
         }
       },
     });
-  }, [collabProvider, editor, emitCommittedProjection, syncTocHeadings]);
+    if (collabProvider.warmFromCache) {
+      syncTocHeadingsImmediate();
+    }
+    return () => {
+      flushScheduledProjection();
+    };
+  }, [
+    collabProvider,
+    editor,
+    emitCommittedProjection,
+    flushScheduledProjection,
+    scheduleCommittedProjection,
+    syncTocHeadings,
+    syncTocHeadingsImmediate,
+  ]);
 
   // Fallback hydration for standalone/offline non-CRDT rendering.
   useEffect(() => {
@@ -1409,17 +1489,19 @@ function MarkdownEditorInner({
     }
 
     syncTocHeadings();
+    if (collabProvider) {
+      // In CRDT mode Yjs transmits live binary deltas directly; defer full Markdown serialization until idle/save.
+      pendingLocalProjectionRef.current = true;
+      collabProvider.reportEditing();
+      return;
+    }
+
     const nextMarkdown = serializeEditorToMerakMarkdown(editor);
     // Never persist transient blob: preview URLs while an optimistic image upload is still in flight.
     if (!nextMarkdown.includes("](blob:") && nextMarkdown !== lastEmittedMarkdownRef.current) {
       lastEmittedMarkdownRef.current = nextMarkdown;
       onEditActivityRef.current?.();
-      if (collabProvider) {
-        pendingLocalProjectionRef.current = true;
-        collabProvider.reportEditing();
-      } else {
-        onChangeRef.current(nextMarkdown);
-      }
+      onChangeRef.current(nextMarkdown);
     }
   }, [collabProvider, editor, effectiveReadOnly, syncTocHeadings]);
 
