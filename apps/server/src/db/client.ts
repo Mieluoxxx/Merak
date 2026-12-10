@@ -311,10 +311,6 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       )
     );
 
-    CREATE INDEX IF NOT EXISTS revision_blobs_base_idx
-      ON revision_blobs(delta_base_sha256)
-      WHERE delta_base_sha256 IS NOT NULL;
-
     CREATE TABLE IF NOT EXISTS node_revisions (
       id TEXT PRIMARY KEY,
       node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
