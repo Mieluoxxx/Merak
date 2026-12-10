@@ -1,5 +1,6 @@
 import { API_ROUTES, type MediaWithRefsDto, type SpaceDto } from "@merak/shared";
 import { resolveApiUrl } from "../../lib/runtime-config.js";
+import "./media-gallery.css";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -25,15 +26,21 @@ import {
   MenuItem,
   MenuSeparator,
   MenuTrigger,
+  Pagination,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationList,
+  PaginationNext,
+  PaginationPrevious,
   SegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
-  Stack,
   toast,
 } from "@merak/ui";
 import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
@@ -46,10 +53,11 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  cleanupOrphanMedia,
   deleteMedia,
-  fetchMediaList,
+  fetchMediaPage,
   fetchSpaces,
   formatBytes,
   shortHash,
@@ -65,6 +73,9 @@ export interface MediaGalleryViewProps {
 }
 
 type GalleryFilterMode = "all" | "orphans";
+
+const GALLERY_PAGE_SIZE = 24;
+const ABOVE_FOLD_CARD_COUNT = 6;
 
 const styles = stylex.create({
   root: {
@@ -176,6 +187,10 @@ const styles = stylex.create({
     display: "grid",
     gridTemplateColumns: "repeat(auto-fill, minmax(min(260px, 100%), 1fr))",
     gap: space.lg,
+    transition: "opacity 120ms ease",
+  },
+  gridPending: {
+    opacity: 0.65,
   },
   mediaCard: {
     display: "flex",
@@ -293,6 +308,22 @@ const styles = stylex.create({
     borderTopStyle: "solid",
     borderTopColor: colors.borderSubtle,
   },
+  paginationBar: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+    flexWrap: "wrap",
+    paddingTop: space.md,
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: colors.borderSubtle,
+  },
+  paginationSummary: {
+    fontSize: font.sizeXs,
+    color: colors.textMuted,
+    fontVariantNumeric: "tabular-nums",
+  },
 });
 
 export function MediaGalleryView({
@@ -305,11 +336,13 @@ export function MediaGalleryView({
 
   const [filterMode, setFilterMode] = useState<GalleryFilterMode>("all");
   const [selectedSpaceId, setSelectedSpaceId] = useState<string | null>(defaultSpaceId);
+  const [page, setPage] = useState(1);
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaWithRefsDto | null>(null);
   const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const galleryRef = useRef<HTMLElement | null>(null);
 
   const spacesQuery = useQuery({
     queryKey: workspaceQueryKeys.spaces(),
@@ -323,18 +356,30 @@ export function MediaGalleryView({
     [spaces],
   );
 
+  const activeSpaceId = filterMode === "orphans" ? null : selectedSpaceId;
+
   const queryFilter = useMemo(
     () => ({
       orphansOnly: filterMode === "orphans",
-      spaceId: filterMode === "orphans" ? null : selectedSpaceId,
+      spaceId: activeSpaceId,
+      page,
+      pageSize: GALLERY_PAGE_SIZE,
     }),
-    [filterMode, selectedSpaceId],
+    [filterMode, activeSpaceId, page],
   );
 
   const mediaQuery = useQuery({
     queryKey: workspaceQueryKeys.media(queryFilter),
-    queryFn: () => fetchMediaList(queryFilter),
+    queryFn: () => fetchMediaPage(queryFilter),
+    placeholderData: keepPreviousData,
   });
+
+  useEffect(() => {
+    if (!mediaQuery.data || mediaQuery.isPlaceholderData) return;
+    if (mediaQuery.data.page !== page) {
+      setPage(mediaQuery.data.page);
+    }
+  }, [mediaQuery.data, mediaQuery.isPlaceholderData, page]);
 
   const deleteMutation = useMutation({
     mutationFn: deleteMedia,
@@ -349,15 +394,16 @@ export function MediaGalleryView({
   });
 
   const cleanupMutation = useMutation({
-    mutationFn: async (orphanIds: string[]) => {
-      for (const id of orphanIds) {
-        await deleteMedia(id);
-      }
-      return orphanIds.length;
-    },
-    onSuccess: async (count) => {
+    mutationFn: () => cleanupOrphanMedia({ spaceId: activeSpaceId }),
+    onSuccess: async ({ deletedCount }) => {
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.media() });
-      toast.success(`Deleted ${count} orphaned media ${count === 1 ? "asset" : "assets"}`);
+      if (deletedCount > 0) {
+        toast.success(
+          `Deleted ${deletedCount} orphaned media ${deletedCount === 1 ? "asset" : "assets"}`,
+        );
+      } else {
+        toast.info("No removable orphaned media assets found");
+      }
       setConfirmCleanupOpen(false);
     },
     onError: (err) => {
@@ -385,6 +431,7 @@ export function MediaGalleryView({
     setQueuedFiles([]);
 
     if (successCount > 0) {
+      setPage(1);
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.media() });
       toast.success(`Uploaded ${successCount} ${successCount === 1 ? "file" : "files"}`);
     }
@@ -404,14 +451,26 @@ export function MediaGalleryView({
     }
   };
 
-  const items = mediaQuery.data ?? [];
-  const orphanItems = useMemo(() => items.filter((item) => item.refCount === 0), [items]);
+  const handlePageChange = useCallback((nextPage: number) => {
+    setPage(nextPage);
+    galleryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
+  const pageData = mediaQuery.data;
+  const items = pageData?.items ?? [];
+  const total = pageData?.total ?? 0;
+  const totalPages = pageData?.totalPages ?? 0;
+  const currentPage = pageData?.page ?? page;
+  const orphanCount = pageData?.orphanCount ?? 0;
+  const rangeStart = total === 0 ? 0 : (currentPage - 1) * GALLERY_PAGE_SIZE + 1;
+  const rangeEnd = total === 0 ? 0 : Math.min(rangeStart + items.length - 1, total);
+
   const selectedSpaceLabel = selectedSpaceId
     ? (spaceNameMap.get(selectedSpaceId) ?? "Selected Space")
     : "All Spaces";
 
   return (
-    <section data-slot="merak-media-gallery" {...stylex.props(styles.root)}>
+    <section ref={galleryRef} data-slot="merak-media-gallery" {...stylex.props(styles.root)}>
       <div {...stylex.props(styles.header)}>
         <div>
           <h1 {...stylex.props(styles.title)}>Media Gallery</h1>
@@ -421,14 +480,14 @@ export function MediaGalleryView({
           </p>
         </div>
 
-        {orphanItems.length > 0 ? (
+        {orphanCount > 0 ? (
           <Button
             data-variant="destructive"
             onClick={() => setConfirmCleanupOpen(true)}
             disabled={cleanupMutation.isPending}
           >
             <Trash2 size={14} />
-            <span>Clean Up Orphans ({orphanItems.length})</span>
+            <span>Clean Up Orphans ({orphanCount})</span>
           </Button>
         ) : null}
       </div>
@@ -440,6 +499,7 @@ export function MediaGalleryView({
             onValueChange={(next) => {
               if (next === "all" || next === "orphans") {
                 setFilterMode(next);
+                setPage(1);
               }
             }}
           >
@@ -460,7 +520,10 @@ export function MediaGalleryView({
                   <MenuGroupLabel>Filter by Space</MenuGroupLabel>
                   <MenuItem
                     value="space:all"
-                    onSelect={() => setSelectedSpaceId(null)}
+                    onSelect={() => {
+                      setSelectedSpaceId(null);
+                      setPage(1);
+                    }}
                   >
                     All Spaces
                   </MenuItem>
@@ -469,7 +532,10 @@ export function MediaGalleryView({
                     <MenuItem
                       key={item.id}
                       value={`space:${item.id}`}
-                      onSelect={() => setSelectedSpaceId(item.id)}
+                      onSelect={() => {
+                        setSelectedSpaceId(item.id);
+                        setPage(1);
+                      }}
                     >
                       {item.name}
                     </MenuItem>
@@ -481,7 +547,9 @@ export function MediaGalleryView({
         </Inline>
 
         <Badge tone="neutral">
-          {items.length} {items.length === 1 ? "asset" : "assets"}
+          {totalPages > 1
+            ? `Page ${currentPage} / ${totalPages} · ${total} ${total === 1 ? "asset" : "assets"}`
+            : `${total} ${total === 1 ? "asset" : "assets"}`}
         </Badge>
       </div>
 
@@ -542,21 +610,29 @@ export function MediaGalleryView({
           }
         />
       ) : (
-        <div {...stylex.props(styles.grid)}>
-          {items.map((item) => {
+        <div
+          data-merak-gallery-grid="true"
+          {...stylex.props(styles.grid, mediaQuery.isPlaceholderData && styles.gridPending)}
+        >
+          {items.map((item, index) => {
             const isImage = item.mimeType.startsWith("image/");
             const isOrphan = item.refCount === 0;
-            const mediaUrl = item.url || API_ROUTES.mediaById(item.id);
+            const thumbUrl = API_ROUTES.mediaThumbById(item.id);
             const spaceLabel = item.spaceId ? spaceNameMap.get(item.spaceId) : null;
+            const isAboveFold = index < ABOVE_FOLD_CARD_COUNT;
 
             return (
               <Card key={item.id} padding="none" variant="elevated" xstyle={styles.mediaCard}>
                 <div {...stylex.props(styles.previewBox)}>
                   {isImage ? (
                     <img
-                      src={resolveApiUrl(mediaUrl)}
+                      src={resolveApiUrl(thumbUrl)}
                       alt={item.filename}
-                      loading="lazy"
+                      width={item.width ?? undefined}
+                      height={item.height ?? undefined}
+                      loading={isAboveFold ? "eager" : "lazy"}
+                      decoding="async"
+                      fetchPriority={index === 0 ? "high" : undefined}
                       {...stylex.props(styles.previewImage)}
                     />
                   ) : (
@@ -643,6 +719,48 @@ export function MediaGalleryView({
         </div>
       )}
 
+      {totalPages > 1 ? (
+        <div {...stylex.props(styles.paginationBar)}>
+          <span {...stylex.props(styles.paginationSummary)}>
+            Showing {rangeStart}–{rangeEnd} of {total}
+          </span>
+
+          <Pagination
+            aria-label="Media gallery pages"
+            page={currentPage}
+            pageCount={totalPages}
+            siblings={1}
+            boundaries={1}
+            disabled={mediaQuery.isPlaceholderData}
+            onPageChange={handlePageChange}
+          >
+            <PaginationList>
+              {(state) => (
+                <>
+                  <PaginationItem>
+                    <PaginationPrevious aria-label="Previous page" />
+                  </PaginationItem>
+                  {state.items.map((entry) =>
+                    typeof entry === "number" ? (
+                      <PaginationItem key={entry}>
+                        <PaginationLink page={entry} />
+                      </PaginationItem>
+                    ) : (
+                      <PaginationItem key={entry}>
+                        <PaginationEllipsis />
+                      </PaginationItem>
+                    ),
+                  )}
+                  <PaginationItem>
+                    <PaginationNext aria-label="Next page" />
+                  </PaginationItem>
+                </>
+              )}
+            </PaginationList>
+          </Pagination>
+        </div>
+      ) : null}
+
       <AlertDialog
         open={deleteTarget !== null}
         onOpenChange={(nextOpen) => {
@@ -679,8 +797,9 @@ export function MediaGalleryView({
         <AlertDialogContent>
           <AlertDialogTitle>Clean Up Orphaned Media?</AlertDialogTitle>
           <AlertDialogDescription>
-            Permanently delete {orphanItems.length} unreferenced media{" "}
-            {orphanItems.length === 1 ? "asset" : "assets"} currently shown in the gallery?
+            Permanently delete {orphanCount} unreferenced media{" "}
+            {orphanCount === 1 ? "asset" : "assets"} in{" "}
+            {activeSpaceId ? `"${selectedSpaceLabel}"` : "this workspace"}?
           </AlertDialogDescription>
           <Inline justify="end" gap="sm">
             <AlertDialogClose disabled={cleanupMutation.isPending}>Cancel</AlertDialogClose>
@@ -688,7 +807,7 @@ export function MediaGalleryView({
               data-variant="destructive"
               disabled={cleanupMutation.isPending}
               onClick={() => {
-                cleanupMutation.mutate(orphanItems.map((item) => item.id));
+                cleanupMutation.mutate();
               }}
             >
               {cleanupMutation.isPending ? "Cleaning up..." : "Delete Orphans"}

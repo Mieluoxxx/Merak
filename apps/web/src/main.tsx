@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import "./styles/reset.css";
+import "./styles/doc-transition.css";
 import "@merak/ui/web.css";
 import { App } from "./App.js";
 

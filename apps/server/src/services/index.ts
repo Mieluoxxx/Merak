@@ -17,6 +17,8 @@ import { createCommentService } from "./comment.service.js";
 import { createMcpTokenService } from "./mcp-token.service.js";
 import { createMediaService } from "./media.service.js";
 import { createNodeService } from "./node.service.js";
+import { createRevisionBlobRepository } from "./revision-blob.repository.js";
+import { createRevisionGcService } from "./revision-gc.service.js";
 import { createSearchService } from "./search.service.js";
 import { createSpaceService } from "./space.service.js";
 import type { AppServices, RealtimeBroadcaster } from "./types.js";
@@ -86,13 +88,27 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
     realtime,
     dialect,
   });
+  const revisionBlobs = createRevisionBlobRepository({
+    db: dbInstance,
+    sqlite: sqliteInstance,
+    pgPool: pgPoolInstance,
+    dialect,
+  });
   const nodes = createNodeService({
     db: dbInstance,
     search,
     media,
     realtime,
+    revisionBlobs,
     collab,
     onDocUpdated: (nodeId, content) => comments.reanchorOpenThreads(nodeId, content),
+  });
+  const revisionGc = createRevisionGcService({
+    db: dbInstance,
+    sqlite: sqliteInstance,
+    pgPool: pgPoolInstance,
+    dialect,
+    revisionBlobs,
   });
   const mcpTokens = createMcpTokenService(dbInstance, realtime);
 
@@ -107,6 +123,7 @@ export function createServices(deps?: CreateServicesDeps): CreatedAppServices {
     search,
     mcpTokens,
     realtime,
+    revisionGc,
     broadcaster,
   };
 }

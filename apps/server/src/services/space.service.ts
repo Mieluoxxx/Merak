@@ -286,12 +286,23 @@ export function createSpaceService(deps: SpaceServiceDeps): SpaceService {
 
       const previousMemberIds = await getSpaceMemberUserIds(db, spaceId);
       const nextVisibility = input.visibility ?? existing.visibility;
+      let nextName = existing.name;
+      if (input.name !== undefined) {
+        const trimmedName = input.name.trim();
+        if (!trimmedName) {
+          throw new BadRequestError("Project name cannot be empty");
+        }
+        if (trimmedName.length > 120) {
+          throw new BadRequestError("Project name must be 120 characters or fewer");
+        }
+        nextName = trimmedName;
+      }
       const now = new Date().toISOString();
 
       const updated: SpaceRow = {
         ...existing,
         visibility: nextVisibility,
-        name: input.name ?? existing.name,
+        name: nextName,
         icon: input.icon !== undefined ? input.icon : existing.icon,
         description:
           input.description !== undefined ? input.description : existing.description,

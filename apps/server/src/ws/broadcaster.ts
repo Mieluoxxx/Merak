@@ -26,6 +26,7 @@ import type { AuthContext, RealtimeBroadcaster } from "../services/types.js";
 export interface WsClientSocket {
   send(data: string | Uint8Array<ArrayBuffer>): void;
   close?(code?: number, reason?: string): void;
+  readyState?: number;
 }
 
 interface NodeRoomMember {
@@ -37,6 +38,7 @@ interface NodeRoomMember {
   lastActiveAt: number;
   clientId?: number;
   lastAwarenessBytes?: Uint8Array;
+  lastAwarenessAt?: number;
   editingTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -60,6 +62,7 @@ interface ClientSession {
   clientKey: string;
   ctx: AuthContext;
   binaryCollab: boolean;
+  lastSeenAt: number;
   subscribedSpaces: Set<string>;
   joinedNodes: Map<string, NodeRoomMember>;
   joiningBuffers: Map<string, BufferedJoinEvent[]>;
@@ -95,6 +98,9 @@ const EDITING_IDLE_TIMEOUT_MS = 3_500;
 const AGENT_PRESENCE_TTL_MS = 4_000;
 const MAX_AWARENESS_BASE64_LENGTH = 64 * 1024;
 const AWARENESS_FLUSH_INTERVAL_MS = 33;
+const AWARENESS_STALE_MS = 45_000;
+const CLIENT_HEARTBEAT_TIMEOUT_MS = 150_000;
+const CLIENT_SWEEP_INTERVAL_MS = 30_000;
 
 function pickStableColor(seed: string): string {
   let hash = 0;
@@ -134,10 +140,44 @@ export class WsBroadcaster implements RealtimeBroadcaster {
   private nextRoomAlias = 1;
   private clientSeq = 0;
   private membershipChangeSeq = 0;
+  private readonly sweepTimer: ReturnType<typeof setInterval>;
 
   constructor(db: MerakDb, collab?: CollabService) {
     this.db = db;
     this.collab = collab;
+    this.sweepTimer = setInterval(() => {
+      this.sweepStaleClients();
+    }, CLIENT_SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref?.();
+  }
+
+  private sweepStaleClients(): void {
+    const now = Date.now();
+    for (const [ws, session] of [...this.clients.entries()]) {
+      const closed = ws.readyState !== undefined && ws.readyState !== 1;
+      const timedOut = now - session.lastSeenAt > CLIENT_HEARTBEAT_TIMEOUT_MS;
+      if (!closed && !timedOut) continue;
+      if (!closed) {
+        try {
+          ws.close?.(4000, "Heartbeat timeout");
+        } catch {
+          // ignore close errors on dead sockets
+        }
+      }
+      this.removeClient(ws);
+    }
+  }
+
+  private shouldShareAwareness(sender: ClientSession, recipient: ClientSession): boolean {
+    // Mirror CollabPresenceBar: never echo a human user's own cursors across their own tabs/sessions.
+    if (
+      sender.ctx.actorType !== "agent" &&
+      recipient.ctx.actorType !== "agent" &&
+      sender.ctx.userId === recipient.ctx.userId
+    ) {
+      return false;
+    }
+    return true;
   }
 
   addClient(ws: WsClientSocket, ctx: AuthContext): void {
@@ -146,6 +186,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
       clientKey: `ws-${this.clientSeq}`,
       ctx,
       binaryCollab: false,
+      lastSeenAt: Date.now(),
       subscribedSpaces: new Set(),
       joinedNodes: new Map(),
       joiningBuffers: new Map(),
@@ -492,6 +533,7 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     if (!frame) return;
 
     session.binaryCollab = true;
+    session.lastSeenAt = Date.now();
     const nodeId = this.aliasToNode.get(frame.roomAlias);
     if (!nodeId) return;
 
@@ -516,9 +558,12 @@ export class WsBroadcaster implements RealtimeBroadcaster {
 
   async handleMessage(ws: WsClientSocket, rawMessage: string): Promise<void> {
     const session = this.clients.get(ws);
-    if (session && isTokenExpiredLocally(session.ctx)) {
-      this.disconnectRevokedTokenSocket(ws, "MCP token expired");
-      return;
+    if (session) {
+      session.lastSeenAt = Date.now();
+      if (isTokenExpiredLocally(session.ctx)) {
+        this.disconnectRevokedTokenSocket(ws, "MCP token expired");
+        return;
+      }
     }
 
     let parsedJson: unknown;
@@ -684,12 +729,30 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         lastActiveAt: Date.now(),
         clientId: message.clientId,
       };
+      const previousClientId = existingMember?.clientId;
       member.spaceId = loaded.spaceId;
       member.role = effectiveRole;
       member.lastActiveAt = Date.now();
       if (message.color) member.color = message.color;
       if (message.clientId !== undefined) member.clientId = message.clientId;
       session.joinedNodes.set(message.nodeId, member);
+
+      if (
+        previousClientId !== undefined &&
+        message.clientId !== undefined &&
+        previousClientId !== message.clientId
+      ) {
+        this.broadcastToNodeRoom(
+          message.nodeId,
+          {
+            type: "collab.awareness.remove",
+            nodeId: message.nodeId,
+            spaceId: loaded.spaceId,
+            clientIds: [previousClientId],
+          },
+          ws,
+        );
+      }
 
       const roomAlias = this.getOrCreateRoomAlias(message.nodeId);
 
@@ -753,12 +816,18 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         this.safeSend(ws, JSON.stringify(bufferedReset.event));
       }
 
-      // Hydrate existing peers' latest awareness states immediately on join (0 extra RTT).
+      // Hydrate active collaborators' latest awareness states immediately on join (0 extra RTT).
+      const now = Date.now();
       for (const peerWs of [...room]) {
         if (peerWs === ws) continue;
         const peerSession = this.clients.get(peerWs);
-        const peerMember = peerSession?.joinedNodes.get(message.nodeId);
-        if (peerMember?.lastAwarenessBytes) {
+        if (!peerSession || !this.shouldShareAwareness(peerSession, session)) continue;
+        const peerMember = peerSession.joinedNodes.get(message.nodeId);
+        if (
+          peerMember?.lastAwarenessBytes &&
+          peerMember.lastAwarenessAt !== undefined &&
+          now - peerMember.lastAwarenessAt <= AWARENESS_STALE_MS
+        ) {
           if (session.binaryCollab && roomAlias > 0) {
             this.safeSend(ws, encodeAwarenessBcastFrame(roomAlias, peerMember.lastAwarenessBytes));
           } else {
@@ -1053,10 +1122,26 @@ export class WsBroadcaster implements RealtimeBroadcaster {
     const member = session.joinedNodes.get(nodeId);
     if (!member) return;
 
-    const clientIdChanged = member.clientId !== clientId;
+    const previousClientId = member.clientId;
+    const clientIdChanged = previousClientId !== clientId;
+    const now = Date.now();
     member.clientId = clientId;
     member.lastAwarenessBytes = bytes;
-    member.lastActiveAt = Date.now();
+    member.lastAwarenessAt = now;
+    member.lastActiveAt = now;
+
+    if (previousClientId !== undefined && clientIdChanged) {
+      this.broadcastToNodeRoom(
+        nodeId,
+        {
+          type: "collab.awareness.remove",
+          nodeId,
+          spaceId: member.spaceId,
+          clientIds: [previousClientId],
+        },
+        ws,
+      );
+    }
 
     if (clientIdChanged) {
       this.broadcastPresenceState(nodeId, member.spaceId);
@@ -1089,12 +1174,14 @@ export class WsBroadcaster implements RealtimeBroadcaster {
         const roomAlias = this.nodeToAlias.get(nodeId) ?? 0;
         if (room && room.size > 0) {
           for (const [senderWs, updateBytes] of batch) {
+            const senderSession = this.clients.get(senderWs);
+            if (!senderSession) continue;
             let binaryFrame: Uint8Array<ArrayBuffer> | null = null;
             let jsonPayload: string | null = null;
             for (const peerWs of [...room]) {
               if (peerWs === senderWs) continue;
               const peerSession = this.clients.get(peerWs);
-              if (!peerSession) continue;
+              if (!peerSession || !this.shouldShareAwareness(senderSession, peerSession)) continue;
               if (isTokenExpiredLocally(peerSession.ctx)) {
                 this.disconnectRevokedTokenSocket(peerWs, "MCP token expired");
                 continue;

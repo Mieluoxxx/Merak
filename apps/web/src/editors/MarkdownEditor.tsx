@@ -89,6 +89,7 @@ import {
   createContext,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   useCallback,
   useContext,
   useEffect,
@@ -1075,7 +1076,53 @@ export function MarkdownEditor(props: AssetEditorProps) {
   }
 
   if (!collabSession || collabSession.key !== expectedKey) {
-    return <section {...stylex.props(styles.root)} />;
+    const docAppearance = props.node.appearance ?? DEFAULT_NODE_APPEARANCE;
+    return (
+      <section
+        aria-label={`Markdown Editor: ${props.node.title}`}
+        {...stylex.props(styles.root)}
+      >
+        <div {...stylex.props(styles.editorStage)}>
+          <div
+            data-merak-editor="markdown"
+            data-merak-theme={props.theme}
+            data-merak-doc-font={docAppearance.fontStyle}
+            data-merak-doc-small={docAppearance.smallText ? "true" : undefined}
+            data-merak-doc-full={docAppearance.fullWidth ? "true" : undefined}
+            {...stylex.props(styles.editorScroll)}
+          >
+            <div className="merak-editor-canvas">
+              <div className="merak-page-title-wrap">
+                <textarea
+                  rows={1}
+                  aria-label="Page title"
+                  placeholder="New page"
+                  readOnly
+                  value={props.node.title}
+                  className="merak-page-title-input"
+                />
+                <NodePropertiesBar properties={props.node.properties} readOnly />
+              </div>
+              <div
+                data-slot="merak-collab-skeleton"
+                className="merak-doc-skeleton"
+                role="status"
+                aria-live="polite"
+                aria-busy="true"
+                aria-label="Syncing document"
+              >
+                <div className="merak-doc-skeleton-line" style={{ width: "86%" }} />
+                <div className="merak-doc-skeleton-line" style={{ width: "94%" }} />
+                <div className="merak-doc-skeleton-line" style={{ width: "68%" }} />
+                <div className="merak-doc-skeleton-gap" />
+                <div className="merak-doc-skeleton-line" style={{ width: "91%" }} />
+                <div className="merak-doc-skeleton-line" style={{ width: "78%" }} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
   }
 
   return (
@@ -1328,9 +1375,13 @@ function MarkdownEditorInner({
       setIsCollabReady(true);
       return;
     }
-    setIsCollabSynced(collabProvider.synced);
+    setIsCollabSynced(collabProvider.synced || collabProvider.warmFromCache);
     setIsCollabReady(collabProvider.readyForEdit);
     collabProvider.connect({
+      onWarmCacheLoaded: () => {
+        setIsCollabSynced(true);
+        syncTocHeadingsImmediate();
+      },
       onSeedNeeded: ({ collabGeneration, contentVersion, seedContent, serverReadOnly }) => {
         isHydratingRef.current = true;
         const baselineMarkdown = seedContent ?? nodeContentRef.current;
@@ -1729,6 +1780,26 @@ function MarkdownEditorInner({
       scrollEl.removeEventListener("drop", handleNativeDrop, { capture: true });
     };
   }, [editor, insertAndUploadImageFiles, readOnly]);
+
+  const handleEditorClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    const anchor = target?.closest<HTMLAnchorElement>(".bn-editor a[href]");
+    if (!anchor) return;
+    const rawHref = anchor.getAttribute("href")?.trim();
+    if (!rawHref) return;
+    if (
+      rawHref.startsWith("#") ||
+      rawHref.startsWith("/api/") ||
+      rawHref.startsWith("/ui-sdk/") ||
+      /^(?:https?:|mailto:|tel:|ftp:)/i.test(rawHref)
+    ) {
+      return;
+    }
+    // Prevent broken relative file links (e.g. "../src/foo.py") from opening duplicate Merak SPA tabs.
+    event.preventDefault();
+    event.stopPropagation();
+    toast.info(`Relative link "${rawHref}" is not available in Merak`);
+  }, []);
 
   const handleEditorDragOver = useCallback(
     (event: ReactDragEvent<HTMLDivElement>) => {
@@ -2138,6 +2209,7 @@ function MarkdownEditorInner({
             data-marquee-dragging={marquee.isDragging ? "true" : undefined}
             data-merak-image-drop={isImageDragOver ? "true" : undefined}
             onPointerDown={marquee.handlePointerDown}
+            onClickCapture={handleEditorClickCapture}
             onKeyDownCapture={handleEditorKeyDownCapture}
             onDragOver={handleEditorDragOver}
             onDragLeave={handleEditorDragLeave}
@@ -2219,29 +2291,31 @@ function MarkdownEditorInner({
           </div>
           {collabProvider && !isCollabSynced ? (
             <div
-              data-slot="merak-collab-connecting"
-              style={{
-                padding: "8px 54px 24px",
-                whiteSpace: "pre-wrap",
-                lineHeight: 1.65,
-                opacity: 0.85,
-              }}
+              data-slot="merak-collab-skeleton"
+              className="merak-doc-skeleton"
+              role="status"
+              aria-live="polite"
+              aria-busy="true"
+              aria-label="Syncing live collaboration"
             >
-              <div
-                style={{
-                  marginBottom: "12px",
-                  fontSize: "12px",
-                  opacity: 0.65,
-                  userSelect: "none",
-                }}
-              >
-                Connecting to live collaboration (read-only until synced)…
+              <div className="merak-doc-skeleton-line" style={{ width: "86%" }} />
+              <div className="merak-doc-skeleton-line" style={{ width: "94%" }} />
+              <div className="merak-doc-skeleton-line" style={{ width: "68%" }} />
+              <div className="merak-doc-skeleton-gap" />
+              <div className="merak-doc-skeleton-line" style={{ width: "91%" }} />
+              <div className="merak-doc-skeleton-line" style={{ width: "78%" }} />
+              <div className="merak-doc-skeleton-line" style={{ width: "52%" }} />
+              <div className="merak-doc-skeleton-status">
+                <span className="merak-doc-skeleton-dot" aria-hidden="true" />
+                <span>Syncing live collaboration…</span>
               </div>
-              {node.content}
             </div>
           ) : null}
 
-          <div style={collabProvider && !isCollabSynced ? { display: "none" } : undefined}>
+          <div
+            className="merak-editor-body"
+            data-ready={collabProvider && !isCollabSynced ? "false" : "true"}
+          >
           <BlockNoteView
             editor={editor}
             theme={theme}

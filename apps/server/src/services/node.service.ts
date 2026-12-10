@@ -12,12 +12,15 @@ import {
   nodePropertiesSchema,
   type NodeRevisionDetailDto,
   type NodeRevisionDto,
+  type NodeRevisionStatsDto,
   type NodeSummaryDto,
   type NodeTreeItemDto,
   type PatchDocInput,
+  type RevisionEncoding,
   rankAfter,
   TextEditError,
   type UpdateNodeInput,
+  type UpdateNodeRevisionInput,
 } from "@merak/shared";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
@@ -40,14 +43,14 @@ import {
   UnprocessableEntityError,
 } from "./errors.js";
 import {
-  decodeRevisionBlob,
-  encodeRevisionBlobAsync,
   hashRevisionContent,
   type RevisionContentHash,
 } from "./revision-store.js";
+import type { RevisionBlobRepository } from "./revision-blob.repository.js";
 import type {
   ApplyTextEditsInput,
   AuthContext,
+  ListRevisionsOptions,
   MediaService,
   NodeService,
   RealtimeBroadcaster,
@@ -58,11 +61,14 @@ type NodeRow = typeof schema.nodes.$inferSelect;
 type NodeRevisionRow = typeof schema.nodeRevisions.$inferSelect;
 type SpaceRow = typeof schema.spaces.$inferSelect;
 
-const HUMAN_COALESCE_WINDOW_MS = 5 * 60 * 1000;
+// With Zstd prefix deltas (~100B–1KB per edit), a 1-minute human coalesce window gives
+// Notion-grade 1-minute timeline granularity while keeping storage tiny.
+const HUMAN_COALESCE_WINDOW_MS = 60 * 1000;
 
 function toNodeRevisionDto(
   row: NodeRevisionRow,
   userNames?: Map<string, string>,
+  blobMeta?: { storedBytes?: number; encoding?: string },
 ): NodeRevisionDto {
   const actorName =
     row.actorType === "agent" && row.tokenName
@@ -81,7 +87,11 @@ function toNodeRevisionDto(
     summary: row.summary,
     contentSha256: row.contentSha256,
     contentBytes: row.contentBytes,
+    storedBytes: blobMeta?.storedBytes,
+    encoding: blobMeta?.encoding as RevisionEncoding | undefined,
     editCount: row.editCount,
+    isPinned: Boolean(row.isPinned),
+    pinLabel: row.pinLabel ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -91,9 +101,10 @@ function toNodeRevisionDetailDto(
   row: NodeRevisionRow,
   content: string,
   userNames?: Map<string, string>,
+  blobMeta?: { storedBytes?: number; encoding?: string },
 ): NodeRevisionDetailDto {
   return {
-    ...toNodeRevisionDto(row, userNames),
+    ...toNodeRevisionDto(row, userNames, blobMeta),
     content,
   };
 }
@@ -219,12 +230,13 @@ export interface NodeServiceDeps {
   search: SearchService;
   media: MediaService;
   realtime: RealtimeBroadcaster;
+  revisionBlobs: RevisionBlobRepository;
   collab?: CollabService;
   onDocUpdated?: (nodeId: string, content: string) => Promise<void>;
 }
 
 export function createNodeService(deps: NodeServiceDeps): NodeService {
-  const { db, search, media, realtime, collab, onDocUpdated } = deps;
+  const { db, search, media, realtime, revisionBlobs, collab, onDocUpdated } = deps;
 
   async function runSerializedDocWrite<T>(
     nodeId: string,
@@ -429,22 +441,15 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     });
   }
 
-  async function storeRevisionBlob(content: string, prehashed?: RevisionContentHash) {
-    const encoded = await encodeRevisionBlobAsync(content, prehashed);
-    await db
-      .insert(schema.revisionBlobs)
-      .values({
-        sha256: encoded.sha256,
-        encoding: encoded.encoding,
-        rawBytes: encoded.rawBytes,
-        storedBytes: encoded.storedBytes,
-        data: encoded.data,
-        createdAt: new Date().toISOString(),
-      })
-      .onConflictDoNothing({
-        target: schema.revisionBlobs.sha256,
-      });
-    return encoded;
+  async function storeRevisionBlob(
+    content: string,
+    prehashed?: RevisionContentHash,
+    candidateBaseSha256?: string | null,
+  ) {
+    return revisionBlobs.storeBlob(content, {
+      prehashed,
+      candidateBaseSha256,
+    });
   }
 
   async function recordRevision(
@@ -461,17 +466,23 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     // Hash first so unchanged coalesced revisions skip compression and DB writes entirely.
     const prehashed = hashRevisionContent(row.content);
 
-    if (opts?.coalesce && actor.actorType === "human" && summary === "update") {
-      const latestRows = await db
-        .select()
-        .from(schema.nodeRevisions)
-        .where(eq(schema.nodeRevisions.nodeId, row.id))
-        .orderBy(desc(schema.nodeRevisions.version))
-        .limit(1);
+    // Fetch up to 2 most recent revisions:
+    // - latest[0] is the candidate to coalesce into (if eligible) OR the delta base for a new revision
+    // - latest[1] (prevStable) is the delta base when coalescing so overwritten drafts never form orphan delta chains
+    const recentRows = await db
+      .select()
+      .from(schema.nodeRevisions)
+      .where(eq(schema.nodeRevisions.nodeId, row.id))
+      .orderBy(desc(schema.nodeRevisions.version))
+      .limit(2);
 
-      const latest = latestRows[0];
+    const latest = recentRows[0];
+    const prevStable = recentRows[1];
+
+    if (opts?.coalesce && actor.actorType === "human" && summary === "update") {
       if (
         latest &&
+        !latest.isPinned &&
         latest.actorType === "human" &&
         latest.actorId === actor.userId &&
         latest.summary === "update"
@@ -486,7 +497,13 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
           if (latest.contentSha256 === prehashed.sha256 && latest.title === row.title) {
             return;
           }
-          const blob = await storeRevisionBlob(row.content, prehashed);
+          // Anchor coalesced writes on prevStable (not the overwritten latest) so abandoned
+          // intermediate draft blobs become zero-in-degree leaves that GC can sweep immediately.
+          const blob = await storeRevisionBlob(
+            row.content,
+            prehashed,
+            prevStable?.contentSha256 ?? null,
+          );
           await db
             .update(schema.nodeRevisions)
             .set({
@@ -503,7 +520,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       }
     }
 
-    const blob = await storeRevisionBlob(row.content, prehashed);
+    const blob = await storeRevisionBlob(
+      row.content,
+      prehashed,
+      latest?.contentSha256 ?? null,
+    );
     await db
       .insert(schema.nodeRevisions)
       .values({
@@ -519,6 +540,8 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
         tokenName: actor.tokenName ?? null,
         summary: summary ?? null,
         editCount: 1,
+        isPinned: false,
+        pinLabel: null,
         createdAt: row.updatedAt,
         updatedAt: row.updatedAt,
       })
@@ -1724,23 +1747,47 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
     async listRevisions(
       ctx: AuthContext,
       nodeId: string,
-      limit = 20,
+      limitOrOpts: number | ListRevisionsOptions = 20,
     ): Promise<NodeRevisionDto[]> {
       const record = await findAccessibleNode(ctx, nodeId, { minRole: "viewer" });
       if (!record) {
         throw new NotFoundError("Node not found");
       }
 
-      const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100);
+      const opts: ListRevisionsOptions =
+        typeof limitOrOpts === "number" ? { limit: limitOrOpts } : limitOrOpts;
+      const safeLimit = Math.min(Math.max(Math.trunc(opts.limit ?? 20), 1), 100);
+
+      const conditions = [eq(schema.nodeRevisions.nodeId, nodeId)];
+      if (opts.beforeVersion !== undefined && Number.isFinite(opts.beforeVersion)) {
+        conditions.push(lt(schema.nodeRevisions.version, Math.trunc(opts.beforeVersion)));
+      }
+      if (opts.pinnedOnly) {
+        conditions.push(eq(schema.nodeRevisions.isPinned, true));
+      }
+
       const rows = await db
-        .select()
+        .select({
+          revision: schema.nodeRevisions,
+          storedBytes: schema.revisionBlobs.storedBytes,
+          encoding: schema.revisionBlobs.encoding,
+        })
         .from(schema.nodeRevisions)
-        .where(eq(schema.nodeRevisions.nodeId, nodeId))
+        .leftJoin(
+          schema.revisionBlobs,
+          eq(schema.nodeRevisions.contentSha256, schema.revisionBlobs.sha256),
+        )
+        .where(and(...conditions))
         .orderBy(desc(schema.nodeRevisions.version))
         .limit(safeLimit);
 
-      const userNames = await resolveUserNames(rows.map((r) => r.actorId));
-      return rows.map((row) => toNodeRevisionDto(row, userNames));
+      const userNames = await resolveUserNames(rows.map((r) => r.revision.actorId));
+      return rows.map((entry) =>
+        toNodeRevisionDto(entry.revision, userNames, {
+          storedBytes: entry.storedBytes ?? undefined,
+          encoding: entry.encoding ?? undefined,
+        }),
+      );
     },
 
     async getRevision(
@@ -1767,11 +1814,11 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
       const rows = await db
         .select({
           revision: schema.nodeRevisions,
+          storedBytes: schema.revisionBlobs.storedBytes,
           encoding: schema.revisionBlobs.encoding,
-          data: schema.revisionBlobs.data,
         })
         .from(schema.nodeRevisions)
-        .innerJoin(
+        .leftJoin(
           schema.revisionBlobs,
           eq(schema.nodeRevisions.contentSha256, schema.revisionBlobs.sha256),
         )
@@ -1780,12 +1827,222 @@ export function createNodeService(deps: NodeServiceDeps): NodeService {
 
       const entry = rows[0];
       if (!entry) return null;
-      const content = decodeRevisionBlob({
-        encoding: entry.encoding,
-        data: entry.data,
-      });
+      const content = await revisionBlobs.resolveBlobContent(entry.revision.contentSha256);
+      if (content === null) {
+        return null;
+      }
       const userNames = await resolveUserNames([entry.revision.actorId]);
-      return toNodeRevisionDetailDto(entry.revision, content, userNames);
+      return toNodeRevisionDetailDto(entry.revision, content, userNames, {
+        storedBytes: entry.storedBytes ?? undefined,
+        encoding: entry.encoding ?? undefined,
+      });
+    },
+
+    async updateRevision(
+      ctx: AuthContext,
+      nodeId: string,
+      revisionIdOrVersion: string | number,
+      input: UpdateNodeRevisionInput,
+    ): Promise<NodeRevisionDto> {
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "editor" });
+      if (!record) {
+        throw new NotFoundError("Node not found");
+      }
+
+      const whereClause =
+        typeof revisionIdOrVersion === "number"
+          ? and(
+              eq(schema.nodeRevisions.nodeId, nodeId),
+              eq(schema.nodeRevisions.version, revisionIdOrVersion),
+            )
+          : and(
+              eq(schema.nodeRevisions.nodeId, nodeId),
+              eq(schema.nodeRevisions.id, revisionIdOrVersion),
+            );
+
+      const existingRows = await db
+        .select()
+        .from(schema.nodeRevisions)
+        .where(whereClause)
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) {
+        throw new NotFoundError("Revision not found");
+      }
+
+      const nextIsPinned =
+        input.isPinned !== undefined ? input.isPinned : Boolean(existing.isPinned);
+      const nextPinLabel =
+        input.pinLabel !== undefined
+          ? input.pinLabel && input.pinLabel.trim().length > 0
+            ? input.pinLabel.trim()
+            : null
+          : nextIsPinned
+            ? (existing.pinLabel ?? null)
+            : null;
+
+      const updatedRows = await db
+        .update(schema.nodeRevisions)
+        .set({
+          isPinned: nextIsPinned,
+          pinLabel: nextPinLabel,
+        })
+        .where(eq(schema.nodeRevisions.id, existing.id))
+        .returning();
+
+      const updated = updatedRows[0] ?? existing;
+      const blobRows = await db
+        .select({
+          storedBytes: schema.revisionBlobs.storedBytes,
+          encoding: schema.revisionBlobs.encoding,
+        })
+        .from(schema.revisionBlobs)
+        .where(eq(schema.revisionBlobs.sha256, updated.contentSha256))
+        .limit(1);
+      const userNames = await resolveUserNames([updated.actorId]);
+      return toNodeRevisionDto(updated, userNames, {
+        storedBytes: blobRows[0]?.storedBytes,
+        encoding: blobRows[0]?.encoding,
+      });
+    },
+
+    async getRevisionStats(
+      ctx: AuthContext,
+      nodeId: string,
+    ): Promise<NodeRevisionStatsDto> {
+      const record = await findAccessibleNode(ctx, nodeId, { minRole: "viewer" });
+      if (!record) {
+        throw new NotFoundError("Node not found");
+      }
+
+      const rows = await db
+        .select({
+          revision: schema.nodeRevisions,
+          rawBytes: schema.revisionBlobs.rawBytes,
+          storedBytes: schema.revisionBlobs.storedBytes,
+          encoding: schema.revisionBlobs.encoding,
+        })
+        .from(schema.nodeRevisions)
+        .leftJoin(
+          schema.revisionBlobs,
+          eq(schema.nodeRevisions.contentSha256, schema.revisionBlobs.sha256),
+        )
+        .where(eq(schema.nodeRevisions.nodeId, nodeId))
+        .orderBy(desc(schema.nodeRevisions.version));
+
+      const userNames = await resolveUserNames(rows.map((r) => r.revision.actorId));
+
+      let totalEdits = 0;
+      let pinnedCount = 0;
+      const seenBlobs = new Map<
+        string,
+        { rawBytes: number; storedBytes: number; encoding: string }
+      >();
+      const contributorMap = new Map<
+        string,
+        {
+          actorId: string;
+          actorType: "human" | "agent";
+          actorName: string;
+          tokenName: string | null;
+          revisionCount: number;
+          editCount: number;
+          lastEditedAt: string;
+        }
+      >();
+      const dailyMap = new Map<string, { revisions: number; edits: number }>();
+
+      for (const entry of rows) {
+        const rev = entry.revision;
+        const edits = rev.editCount ?? 1;
+        totalEdits += edits;
+        if (rev.isPinned) pinnedCount += 1;
+
+        if (!seenBlobs.has(rev.contentSha256)) {
+          seenBlobs.set(rev.contentSha256, {
+            rawBytes: entry.rawBytes ?? rev.contentBytes ?? 0,
+            storedBytes: entry.storedBytes ?? rev.contentBytes ?? 0,
+            encoding: entry.encoding ?? "utf8",
+          });
+        }
+
+        const actorKey = `${rev.actorType}:${rev.actorId}:${rev.tokenName ?? ""}`;
+        const actorName =
+          rev.actorType === "agent" && rev.tokenName
+            ? rev.tokenName
+            : (userNames.get(rev.actorId) ?? rev.actorId);
+        const ts = rev.updatedAt || rev.createdAt;
+        const existingContrib = contributorMap.get(actorKey);
+        if (existingContrib) {
+          existingContrib.revisionCount += 1;
+          existingContrib.editCount += edits;
+          if (ts > existingContrib.lastEditedAt) {
+            existingContrib.lastEditedAt = ts;
+          }
+        } else {
+          contributorMap.set(actorKey, {
+            actorId: rev.actorId,
+            actorType: rev.actorType,
+            actorName,
+            tokenName: rev.tokenName ?? null,
+            revisionCount: 1,
+            editCount: edits,
+            lastEditedAt: ts,
+          });
+        }
+
+        const dayKey = ts.slice(0, 10);
+        if (dayKey.length === 10) {
+          const day = dailyMap.get(dayKey) ?? { revisions: 0, edits: 0 };
+          day.revisions += 1;
+          day.edits += edits;
+          dailyMap.set(dayKey, day);
+        }
+      }
+
+      let totalRawBytes = 0;
+      let totalStoredBytes = 0;
+      let deltaBlobCount = 0;
+      for (const blob of seenBlobs.values()) {
+        totalRawBytes += blob.rawBytes;
+        totalStoredBytes += blob.storedBytes;
+        if (blob.encoding === "zstd_delta") {
+          deltaBlobCount += 1;
+        }
+      }
+
+      // Build last 14 days activity series (UTC dates)
+      const dailyActivity: Array<{ date: string; revisions: number; edits: number }> = [];
+      const today = new Date();
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date(
+          Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - i),
+        );
+        const key = d.toISOString().slice(0, 10);
+        const bucket = dailyMap.get(key);
+        dailyActivity.push({
+          date: key,
+          revisions: bucket?.revisions ?? 0,
+          edits: bucket?.edits ?? 0,
+        });
+      }
+
+      const contributors = [...contributorMap.values()].sort(
+        (a, b) => b.editCount - a.editCount || b.lastEditedAt.localeCompare(a.lastEditedAt),
+      );
+
+      return {
+        nodeId,
+        totalRevisions: rows.length,
+        totalEdits,
+        pinnedCount,
+        uniqueBlobCount: seenBlobs.size,
+        deltaBlobCount,
+        totalRawBytes,
+        totalStoredBytes,
+        contributors,
+        dailyActivity,
+      };
     },
 
     async restoreRevision(

@@ -1,3 +1,14 @@
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuItemIcon,
+  MenuSeparator,
+  MenuShortcut,
+  Toolbar,
+  ToolbarButton,
+  ToolbarSeparator,
+} from "@merak/ui";
 import { colors, font, radius, shadow } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { NodeToolbar, Position } from "@xyflow/react";
@@ -11,7 +22,6 @@ import {
   Type,
   Ungroup,
 } from "lucide-react";
-import { useEffect } from "react";
 import { CANVAS_NODE_COLORS } from "./canvasOps.js";
 
 export interface CanvasNodeActionPillProps {
@@ -76,6 +86,7 @@ const styles = stylex.create({
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
+    minWidth: "16px",
     width: "16px",
     height: "16px",
     paddingTop: 0,
@@ -87,6 +98,7 @@ const styles = stylex.create({
     borderStyle: "solid",
     borderColor: "transparent",
     backgroundColor: "transparent",
+    boxShadow: "none",
     cursor: "pointer",
   },
   colorDotBtnActive: {
@@ -108,6 +120,7 @@ const styles = stylex.create({
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
+    minWidth: "24px",
     width: "24px",
     height: "24px",
     paddingTop: 0,
@@ -120,6 +133,7 @@ const styles = stylex.create({
       default: "transparent",
       ":hover": colors.bgHover,
     },
+    boxShadow: "none",
     color: {
       default: colors.textMuted,
       ":hover": colors.text,
@@ -179,6 +193,7 @@ const styles = stylex.create({
       default: "transparent",
       ":hover": colors.bgHover,
     },
+    boxShadow: "none",
     color: colors.text,
     fontFamily: font.sans,
     fontSize: "12px",
@@ -192,69 +207,8 @@ const styles = stylex.create({
       ":hover": "rgba(225, 98, 89, 0.14)",
     },
   },
-  contextMenu: {
-    position: "fixed",
-    zIndex: 90,
+  contextMenuContent: {
     minWidth: "184px",
-    paddingTop: "5px",
-    paddingBottom: "5px",
-    paddingLeft: "4px",
-    paddingRight: "4px",
-    borderRadius: "10px",
-    backgroundColor: colors.bgElevated,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.border,
-    boxShadow: shadow.lg,
-    display: "flex",
-    flexDirection: "column",
-  },
-  contextRow: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-    width: "100%",
-    height: "28px",
-    paddingTop: 0,
-    paddingBottom: 0,
-    paddingLeft: "8px",
-    paddingRight: "8px",
-    borderWidth: 0,
-    borderRadius: "6px",
-    backgroundColor: {
-      default: "transparent",
-      ":hover": colors.bgHover,
-    },
-    color: colors.text,
-    fontFamily: font.sans,
-    fontSize: "12.5px",
-    cursor: "pointer",
-  },
-  contextRowLeft: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "8px",
-  },
-  contextIcon: {
-    display: "inline-flex",
-    alignItems: "center",
-    color: colors.textMuted,
-  },
-  contextDangerRow: {
-    color: colors.danger,
-  },
-  contextShortcut: {
-    fontSize: "11px",
-    color: colors.textMuted,
-  },
-  contextDivider: {
-    height: "1px",
-    marginTop: "4px",
-    marginBottom: "4px",
-    marginLeft: "-4px",
-    marginRight: "-4px",
-    backgroundColor: colors.borderSubtle,
   },
 });
 
@@ -271,20 +225,23 @@ export function CanvasNodeActionPill({
   const normalizedCurrent = currentColor ?? "default";
   const hasColors = Boolean(showColorPicker && onSelectColor);
 
+  const pillProps = stylex.props(styles.nodePill, !hasColors && styles.nodePillCompact);
+
   return (
     <NodeToolbar isVisible={isVisible} position={Position.Top} offset={10}>
-      <div
+      <Toolbar
+        aria-label="Node actions"
         data-merak-canvas-node-toolbar="true"
-        className="nodrag nopan"
         onPointerDown={(event) => event.stopPropagation()}
-        {...stylex.props(styles.nodePill, !hasColors && styles.nodePillCompact)}
+        {...pillProps}
+        className={`nodrag nopan ${pillProps.className ?? ""}`.trim()}
       >
         {hasColors ? (
           <>
             {CANVAS_NODE_COLORS.map((color) => {
               const active = normalizedCurrent === color.id;
               return (
-                <button
+                <ToolbarButton
                   key={color.id}
                   type="button"
                   aria-label={`Set color ${color.label}`}
@@ -296,46 +253,46 @@ export function CanvasNodeActionPill({
                     style={{ backgroundColor: color.dot }}
                     {...stylex.props(styles.colorDotInner)}
                   />
-                </button>
+                </ToolbarButton>
               );
             })}
 
-            <span aria-hidden="true" {...stylex.props(styles.pillDivider)} />
+            <ToolbarSeparator {...stylex.props(styles.pillDivider)} />
           </>
         ) : null}
 
         {isGroup && onUngroup ? (
-          <button
+          <ToolbarButton
             type="button"
             aria-label="Ungroup"
             title="Ungroup (⌘⇧G)"
             onClick={onUngroup}
             {...stylex.props(styles.pillIconBtn)}
           >
-            <Ungroup size={14} />
-          </button>
+            <Ungroup size={14} aria-hidden="true" />
+          </ToolbarButton>
         ) : null}
 
-        <button
+        <ToolbarButton
           type="button"
           aria-label="Duplicate node"
           title="Duplicate (⌘D)"
           onClick={onDuplicate}
           {...stylex.props(styles.pillIconBtn)}
         >
-          <CopyPlus size={14} />
-        </button>
+          <CopyPlus size={14} aria-hidden="true" />
+        </ToolbarButton>
 
-        <button
+        <ToolbarButton
           type="button"
           aria-label="Delete node"
           title="Delete (Del)"
           onClick={onDelete}
           {...stylex.props(styles.pillIconBtn, styles.pillDangerBtn)}
         >
-          <Trash2 size={14} />
-        </button>
-      </div>
+          <Trash2 size={14} aria-hidden="true" />
+        </ToolbarButton>
+      </Toolbar>
     </NodeToolbar>
   );
 }
@@ -352,32 +309,35 @@ export function CanvasMultiSelectBar({
   }
 
   return (
-    <div
+    <Toolbar
       data-merak-canvas-batch="true"
-      role="toolbar"
       aria-label="Multi-node actions"
       onPointerDown={(event) => event.stopPropagation()}
       {...stylex.props(styles.batchBar)}
     >
       <span {...stylex.props(styles.batchCount)}>{selectedCount} selected</span>
-      <span aria-hidden="true" {...stylex.props(styles.pillDivider)} />
-      <button type="button" onClick={onGroupSelected} {...stylex.props(styles.batchActionBtn)}>
-        <BoxSelect size={13} />
+      <ToolbarSeparator {...stylex.props(styles.pillDivider)} />
+      <ToolbarButton type="button" onClick={onGroupSelected} {...stylex.props(styles.batchActionBtn)}>
+        <BoxSelect size={13} aria-hidden="true" />
         <span>Group</span>
-      </button>
-      <button type="button" onClick={onDuplicateSelected} {...stylex.props(styles.batchActionBtn)}>
-        <CopyPlus size={13} />
+      </ToolbarButton>
+      <ToolbarButton
+        type="button"
+        onClick={onDuplicateSelected}
+        {...stylex.props(styles.batchActionBtn)}
+      >
+        <CopyPlus size={13} aria-hidden="true" />
         <span>Duplicate</span>
-      </button>
-      <button
+      </ToolbarButton>
+      <ToolbarButton
         type="button"
         onClick={onDeleteSelected}
         {...stylex.props(styles.batchActionBtn, styles.batchDangerBtn)}
       >
-        <Trash2 size={13} />
+        <Trash2 size={13} aria-hidden="true" />
         <span>Delete</span>
-      </button>
-    </div>
+      </ToolbarButton>
+    </Toolbar>
   );
 }
 
@@ -395,184 +355,156 @@ export function CanvasContextMenu({
   onUngroupNode,
   onDeleteNode,
 }: CanvasContextMenuProps) {
-  useEffect(() => {
-    if (!menu) return;
-    const handlePointerDown = () => onClose();
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [menu, onClose]);
-
   if (!menu) return null;
 
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const left = Math.max(8, Math.min(menu.screenX, vw - 200));
-  const top = Math.max(8, Math.min(menu.screenY, vh - 210));
-
   return (
-    <div
-      data-merak-canvas-context="true"
-      style={{ left, top }}
-      onPointerDown={(event) => event.stopPropagation()}
-      {...stylex.props(styles.contextMenu)}
+    <Menu
+      key={`${menu.kind}:${menu.screenX}:${menu.screenY}`}
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
     >
-      {menu.kind === "pane" ? (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              onAddTextAt(menu.flowX, menu.flowY);
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <span {...stylex.props(styles.contextIcon)}>
-                <Type size={13} />
-              </span>
+      <MenuContent
+        data-merak-canvas-context="true"
+        anchor={{ x: menu.screenX, y: menu.screenY }}
+        side="bottom"
+        align="start"
+        sideOffset={0}
+        onPointerDown={(event) => event.stopPropagation()}
+        {...stylex.props(styles.contextMenuContent)}
+      >
+        {menu.kind === "pane" ? (
+          <>
+            <MenuItem
+              value="canvas:add-text"
+              onSelect={() => {
+                onAddTextAt(menu.flowX, menu.flowY);
+                onClose();
+              }}
+            >
+              <MenuItemIcon>
+                <Type size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Add Text Note</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onAddGroupAt(menu.flowX, menu.flowY);
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <span {...stylex.props(styles.contextIcon)}>
-                <BoxSelect size={13} />
-              </span>
+            </MenuItem>
+            <MenuItem
+              value="canvas:add-group"
+              onSelect={() => {
+                onAddGroupAt(menu.flowX, menu.flowY);
+                onClose();
+              }}
+            >
+              <MenuItemIcon>
+                <BoxSelect size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Add Group</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onOpenLinkDialog();
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <span {...stylex.props(styles.contextIcon)}>
-                <Link2 size={13} />
-              </span>
+            </MenuItem>
+            <MenuItem
+              value="canvas:add-link"
+              onSelect={() => {
+                onOpenLinkDialog();
+                onClose();
+              }}
+            >
+              <MenuItemIcon>
+                <Link2 size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Add Link Card</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onOpenEmbedDialog();
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <span {...stylex.props(styles.contextIcon)}>
-                <FileText size={13} />
-              </span>
+            </MenuItem>
+            <MenuItem
+              value="canvas:embed-node"
+              onSelect={() => {
+                onOpenEmbedDialog();
+                onClose();
+              }}
+            >
+              <MenuItemIcon>
+                <FileText size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Embed Merak Node</span>
-            </span>
-          </button>
-          <div {...stylex.props(styles.contextDivider)} />
-          <button
-            type="button"
-            onClick={() => {
-              onFitView();
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <span {...stylex.props(styles.contextIcon)}>
-                <LocateFixed size={13} />
-              </span>
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem
+              value="canvas:fit-view"
+              onSelect={() => {
+                onFitView();
+                onClose();
+              }}
+            >
+              <MenuItemIcon>
+                <LocateFixed size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Fit View</span>
-            </span>
-          </button>
-        </>
-      ) : (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              onDuplicateNode(menu.nodeId);
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <span {...stylex.props(styles.contextIcon)}>
-                <CopyPlus size={13} />
-              </span>
+            </MenuItem>
+          </>
+        ) : (
+          <>
+            <MenuItem
+              value="canvas:duplicate-node"
+              shortcut="mod+d"
+              onSelect={() => {
+                onDuplicateNode(menu.nodeId);
+                onClose();
+              }}
+            >
+              <MenuItemIcon>
+                <CopyPlus size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Duplicate</span>
-            </span>
-            <span {...stylex.props(styles.contextShortcut)}>⌘D</span>
-          </button>
-          {selectedCount >= 2 ? (
-            <button
-              type="button"
-              onClick={() => {
-                onGroupSelected();
-                onClose();
-              }}
-              {...stylex.props(styles.contextRow)}
-            >
-              <span {...stylex.props(styles.contextRowLeft)}>
-                <span {...stylex.props(styles.contextIcon)}>
-                  <BoxSelect size={13} />
-                </span>
+              <MenuShortcut />
+            </MenuItem>
+            {selectedCount >= 2 ? (
+              <MenuItem
+                value="canvas:group-selected"
+                shortcut="mod+g"
+                onSelect={() => {
+                  onGroupSelected();
+                  onClose();
+                }}
+              >
+                <MenuItemIcon>
+                  <BoxSelect size={13} aria-hidden="true" />
+                </MenuItemIcon>
                 <span>Group Selected</span>
-              </span>
-              <span {...stylex.props(styles.contextShortcut)}>⌘G</span>
-            </button>
-          ) : null}
-          {menu.isGroup ? (
-            <button
-              type="button"
-              onClick={() => {
-                onUngroupNode(menu.nodeId);
+                <MenuShortcut />
+              </MenuItem>
+            ) : null}
+            {menu.isGroup ? (
+              <MenuItem
+                value="canvas:ungroup-node"
+                shortcut="mod+shift+g"
+                onSelect={() => {
+                  onUngroupNode(menu.nodeId);
+                  onClose();
+                }}
+              >
+                <MenuItemIcon>
+                  <Ungroup size={13} aria-hidden="true" />
+                </MenuItemIcon>
+                <span>Ungroup</span>
+                <MenuShortcut />
+              </MenuItem>
+            ) : null}
+            <MenuSeparator />
+            <MenuItem
+              value="canvas:delete-node"
+              destructive
+              shortcut="Delete"
+              onSelect={() => {
+                onDeleteNode(menu.nodeId);
                 onClose();
               }}
-              {...stylex.props(styles.contextRow)}
             >
-              <span {...stylex.props(styles.contextRowLeft)}>
-                <span {...stylex.props(styles.contextIcon)}>
-                  <Ungroup size={13} />
-                </span>
-                <span>Ungroup</span>
-              </span>
-              <span {...stylex.props(styles.contextShortcut)}>⌘⇧G</span>
-            </button>
-          ) : null}
-          <div {...stylex.props(styles.contextDivider)} />
-          <button
-            type="button"
-            onClick={() => {
-              onDeleteNode(menu.nodeId);
-              onClose();
-            }}
-            {...stylex.props(styles.contextRow, styles.contextDangerRow)}
-          >
-            <span {...stylex.props(styles.contextRowLeft)}>
-              <Trash2 size={13} />
+              <MenuItemIcon>
+                <Trash2 size={13} aria-hidden="true" />
+              </MenuItemIcon>
               <span>Delete</span>
-            </span>
-            <span {...stylex.props(styles.contextShortcut)}>Del</span>
-          </button>
-        </>
-      )}
-    </div>
+              <MenuShortcut />
+            </MenuItem>
+          </>
+        )}
+      </MenuContent>
+    </Menu>
   );
 }

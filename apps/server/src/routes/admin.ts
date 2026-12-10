@@ -118,7 +118,7 @@ export function mountAdminRoutes(
       headers: {
         "Content-Type": "application/vnd.sqlite3",
         "Content-Length": String(file.sizeBytes),
-        "Content-Disposition": `attachment; filename="${file.filename}"`,
+        "Content-Disposition": `attachment; filename="${file.filename.replace(/[^\x20-\x7e]/g, "_").replace(/[\r\n"\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file.filename).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         ETag: `"${file.sha256}"`,

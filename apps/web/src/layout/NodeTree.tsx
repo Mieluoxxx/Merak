@@ -277,6 +277,7 @@ const styles = stylex.create({
       default: "transparent",
       ":hover": colors.bgActive,
     },
+    boxShadow: "none",
     color: colors.textSubtle,
     cursor: "pointer",
     padding: 0,
@@ -458,6 +459,7 @@ function SortableTreeBranch({
           <div {...stylex.props(styles.rowActions)}>
           <Menu>
             <MenuTrigger
+              data-variant="ghost"
               data-merak-sidebar-action="true"
               aria-label={`Create child under ${node.title}`}
               onClick={(event) => event.stopPropagation()}
@@ -519,6 +521,7 @@ function SortableTreeBranch({
 
           <Menu>
             <MenuTrigger
+              data-variant="ghost"
               data-merak-sidebar-action="true"
               aria-label={`More actions for ${node.title}`}
               onClick={(event) => event.stopPropagation()}

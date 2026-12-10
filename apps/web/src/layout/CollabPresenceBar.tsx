@@ -1,4 +1,11 @@
 import type { CollabPeerPresence } from "@merak/shared";
+import {
+  Avatar,
+  AvatarFallback,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@merak/ui";
 import { colors } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { Bot } from "lucide-react";
@@ -134,14 +141,20 @@ export const CollabPresenceBar = memo(function CollabPresenceBar({
         aria-label={`${uniquePeers.length} active ${uniquePeers.length === 1 ? "collaborator" : "collaborators"}`}
       >
         {overflowPeers.length > 0 ? (
-          <span
-            className="merak-presence-overflow"
-            title={overflowPeers
-              .map((p) => `${p.name} (${p.state === "editing" ? "writing" : "viewing"})`)
-              .join("\n")}
-          >
-            +{overflowPeers.length}
-          </span>
+          <Tooltip>
+            <TooltipTrigger
+              type="button"
+              className="merak-presence-overflow"
+              aria-label={`${overflowPeers.length} more active collaborators`}
+            >
+              +{overflowPeers.length}
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {overflowPeers
+                .map((p) => `${p.name} (${p.state === "editing" ? "writing" : "viewing"})`)
+                .join(", ")}
+            </TooltipContent>
+          </Tooltip>
         ) : null}
 
         {[...visibleAvatars].reverse().map((peer) => {
@@ -151,41 +164,48 @@ export const CollabPresenceBar = memo(function CollabPresenceBar({
                 ? "editing"
                 : "writing"
               : "viewing";
+          const tooltipText =
+            peer.actorType === "agent"
+              ? `${peer.name} (${statusLabel})`
+              : `${peer.name} (${statusLabel}) — Click to jump to cursor`;
           return (
-            <button
-              key={peer.actorType === "agent" ? peer.clientKey : peer.userId}
-              type="button"
-              {...bgBorderProps}
-              className={`merak-presence-avatar ${bgBorderProps.className ?? ""}`}
-              data-collab-peer={peer.userId}
-              data-collab-state={peer.state}
-              style={
-                {
-                  ...bgBorderProps.style,
-                  "--merak-peer-color": peer.color,
-                } as CSSProperties
-              }
-              aria-label={`${peer.name} (${statusLabel})`}
-              title={
-                peer.actorType === "agent"
-                  ? `${peer.name} (${statusLabel})`
-                  : `${peer.name} (${statusLabel}) — Click to jump to cursor`
-              }
-              onClick={() => onSelectPeer?.(peer)}
-            >
-              {peer.actorType === "agent" ? (
-                <Bot size={12} aria-hidden="true" />
-              ) : (
-                getInitials(peer.name)
-              )}
-              {peer.state === "editing" ? (
-                <span
-                  {...bgBorderProps}
-                  className={`merak-presence-avatar-active-dot ${bgBorderProps.className ?? ""}`}
-                  aria-hidden="true"
-                />
-              ) : null}
-            </button>
+            <Tooltip key={peer.actorType === "agent" ? peer.clientKey : peer.userId}>
+              <TooltipTrigger
+                type="button"
+                {...bgBorderProps}
+                className={`merak-presence-avatar ${bgBorderProps.className ?? ""}`}
+                data-collab-peer={peer.userId}
+                data-collab-state={peer.state}
+                style={
+                  {
+                    ...bgBorderProps.style,
+                    "--merak-peer-color": peer.color,
+                  } as CSSProperties
+                }
+                aria-label={`${peer.name} (${statusLabel})`}
+                onClick={() => onSelectPeer?.(peer)}
+              >
+                <Avatar className="merak-presence-avatar-inner">
+                  <AvatarFallback>
+                    {peer.actorType === "agent" ? (
+                      <Bot size={12} aria-hidden="true" />
+                    ) : (
+                      getInitials(peer.name)
+                    )}
+                  </AvatarFallback>
+                </Avatar>
+                {peer.state === "editing" ? (
+                  <span
+                    {...bgBorderProps}
+                    className={`merak-presence-avatar-active-dot ${bgBorderProps.className ?? ""}`}
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </TooltipTrigger>
+              <TooltipContent side="bottom" sideOffset={6}>
+                {tooltipText}
+              </TooltipContent>
+            </Tooltip>
           );
         })}
       </div>

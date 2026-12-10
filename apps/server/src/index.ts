@@ -3,13 +3,16 @@ import { createServerApp } from "./app.js";
 import { initNativeCollabEngine } from "./collab/index.js";
 import { closeDatabase, ensureDatabaseReady } from "./db/client.js";
 import { env } from "./env.js";
+import { getRevisionCodecCapability } from "./services/revision-store.js";
 
 const collabEngine = initNativeCollabEngine();
+const revisionCodec = getRevisionCodecCapability();
 await ensureDatabaseReady();
 const { app, nodeWs, services } = createServerApp();
 await services.search.ensureReady?.();
 services.backups.startScheduler();
 services.collab.startCompactionScheduler();
+services.revisionGc.startScheduler();
 
 const server = serve(
   {
@@ -19,7 +22,7 @@ const server = serve(
   },
   (info) => {
     console.log(
-      `[merak:server] listening on http://${env.HOST}:${info.port} (${env.NODE_ENV}, db=${env.DB_PROVIDER}, storage=${env.STORAGE_PROVIDER}, collab=${collabEngine.engine}:${collabEngine.info})`,
+      `[merak:server] listening on http://${env.HOST}:${info.port} (${env.NODE_ENV}, db=${env.DB_PROVIDER}, storage=${env.STORAGE_PROVIDER}, collab=${collabEngine.engine}:${collabEngine.info}, revCodec=${revisionCodec})`,
     );
     if (env.SERVE_STATIC && env.STATIC_DIR) {
       console.log(`[merak:server] serving static web UI from ${env.STATIC_DIR}`);
@@ -46,6 +49,7 @@ function gracefulShutdown(signal: string): void {
   console.log(`[merak:server] received ${signal}, shutting down...`);
   services.backups.stopScheduler();
   services.collab.stopCompactionScheduler();
+  services.revisionGc.stopScheduler();
 
   const closable = server as unknown as ConnectionClosable;
 

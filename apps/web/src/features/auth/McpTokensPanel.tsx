@@ -12,6 +12,9 @@ import {
   AlertDialogTitle,
   Badge,
   Button,
+  Checkbox,
+  CheckboxGroup,
+  CheckboxIndicator,
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -410,12 +413,6 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
     },
   });
 
-  const toggleSpaceSelection = (spaceId: string) => {
-    setSelectedSpaceIds((prev) =>
-      prev.includes(spaceId) ? prev.filter((id) => id !== spaceId) : [...prev, spaceId],
-    );
-  };
-
   const handleCreateSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
@@ -772,30 +769,32 @@ export function McpTokensPanel({ spaces: providedSpaces }: McpTokensPanelProps) 
               </Field>
 
               {scopeMode === "selected" ? (
-                <div {...stylex.props(styles.spacePicker)}>
-                  {spaces.length === 0 ? (
+                spaces.length === 0 ? (
+                  <div {...stylex.props(styles.spacePicker)}>
                     <span {...stylex.props(styles.tokenDates)}>
                       No projects available yet. Create a project first or select All Projects.
                     </span>
-                  ) : (
-                    spaces.map((item) => {
-                      const checked = selectedSpaceIds.includes(item.id);
-                      return (
-                        <label key={item.id} {...stylex.props(styles.spaceOption)}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleSpaceSelection(item.id)}
-                          />
-                          <span>{item.name}</span>
-                          <Badge tone="neutral">
-                            {item.visibility === "shared" ? "Shared" : "Private"}
-                          </Badge>
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <CheckboxGroup<string>
+                    value={selectedSpaceIds}
+                    onValueChange={setSelectedSpaceIds}
+                    aria-label="Select projects"
+                    {...stylex.props(styles.spacePicker)}
+                  >
+                    {spaces.map((item) => (
+                      <label key={item.id} {...stylex.props(styles.spaceOption)}>
+                        <Checkbox value={item.id}>
+                          <CheckboxIndicator />
+                        </Checkbox>
+                        <span>{item.name}</span>
+                        <Badge tone="neutral">
+                          {item.visibility === "shared" ? "Shared" : "Private"}
+                        </Badge>
+                      </label>
+                    ))}
+                  </CheckboxGroup>
+                )
               ) : null}
 
               {formError ? (

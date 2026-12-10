@@ -84,6 +84,7 @@ export interface MerakYjsConnectHandlers {
     serverReadOnly: boolean;
   }) => void;
   onReadyForEditChange?: (ready: boolean) => void;
+  onWarmCacheLoaded?: () => void;
   onSynced?: (info: {
     fromServer: boolean;
     needsSeed: boolean;
@@ -139,6 +140,8 @@ export class MerakYjsProvider {
   private unsubBinary: (() => void) | null = null;
   private unsubState: (() => void) | null = null;
   private boundPageHide: (() => void) | null = null;
+  private boundWindowBlur: (() => void) | null = null;
+  private boundVisibilityChange: (() => void) | null = null;
 
   constructor(options: MerakYjsProviderOptions) {
     this.wsClient = options.wsClient;
@@ -191,13 +194,24 @@ export class MerakYjsProvider {
 
     if (typeof window !== "undefined") {
       this.boundPageHide = () => {
+        this.clearCursor();
         this.flushMicroBatch();
         if (this.hasServerState && this.collabGeneration !== null) {
           collabDocCache.persistSnapshot(this.nodeId, this.doc, this.collabGeneration, this.latestSeq);
         }
         this.sendLeave();
       };
+      this.boundWindowBlur = () => {
+        this.clearCursor();
+      };
+      this.boundVisibilityChange = () => {
+        if (document.visibilityState === "hidden") {
+          this.clearCursor();
+        }
+      };
       window.addEventListener("pagehide", this.boundPageHide);
+      window.addEventListener("blur", this.boundWindowBlur);
+      document.addEventListener("visibilitychange", this.boundVisibilityChange);
     }
 
     // On RAM miss, try a quick local IndexedDB hydration before joining so reconnect/refresh sends a delta stateVector.
@@ -212,6 +226,7 @@ export class MerakYjsProvider {
             this.hasServerState = true;
             this.collabGeneration = idb.collabGeneration;
             this.latestSeq = idb.latestSeq;
+            this.handlers?.onWarmCacheLoaded?.();
           } catch {
             collabDocCache.evict(this.nodeId);
           } finally {
@@ -411,6 +426,14 @@ export class MerakYjsProvider {
     if (this.boundPageHide && typeof window !== "undefined") {
       window.removeEventListener("pagehide", this.boundPageHide);
       this.boundPageHide = null;
+    }
+    if (this.boundWindowBlur && typeof window !== "undefined") {
+      window.removeEventListener("blur", this.boundWindowBlur);
+      this.boundWindowBlur = null;
+    }
+    if (this.boundVisibilityChange && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.boundVisibilityChange);
+      this.boundVisibilityChange = null;
     }
 
     this.unsubEvents?.();
@@ -616,7 +639,7 @@ export class MerakYjsProvider {
     }
 
     if (frame.op === COLLAB_BIN_OP.AWARENESS_BCAST) {
-      applyAwarenessUpdate(this.awareness, frame.payload, REMOTE_YJS_ORIGIN);
+      this.applyRemoteAwareness(frame.payload);
     }
   };
 
@@ -794,7 +817,7 @@ export class MerakYjsProvider {
 
     if (event.type === "collab.awareness.update" && event.nodeId === this.nodeId) {
       const bytes = decodeBase64ToUint8Array(event.update);
-      applyAwarenessUpdate(this.awareness, bytes, REMOTE_YJS_ORIGIN);
+      this.applyRemoteAwareness(bytes);
       return;
     }
 
@@ -831,6 +854,21 @@ export class MerakYjsProvider {
       this.onCollabError?.(event.code, event.message);
     }
   };
+
+  private applyRemoteAwareness(bytes: Uint8Array): void {
+    applyAwarenessUpdate(this.awareness, bytes, REMOTE_YJS_ORIGIN);
+    const selfRemoteIds: number[] = [];
+    for (const [clientId, state] of this.awareness.getStates().entries()) {
+      if (clientId === this.doc.clientID) continue;
+      const remoteUser = state?.user as { id?: unknown } | undefined;
+      if (typeof remoteUser?.id === "string" && remoteUser.id === this.user.id) {
+        selfRemoteIds.push(clientId);
+      }
+    }
+    if (selfRemoteIds.length > 0) {
+      removeAwarenessStates(this.awareness, selfRemoteIds, REMOTE_YJS_ORIGIN);
+    }
+  }
 
   private applyRemoteDocUpdate(
     bytes: Uint8Array,

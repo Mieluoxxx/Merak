@@ -1,0 +1,272 @@
+/* Notion-inspired Version History (<dialog>) & Updates Panel styling */
+
+dialog.merak-history-dialog {
+  width: 100dvw;
+  height: 100dvh;
+  max-width: 100dvw;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+}
+
+dialog.merak-history-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.merak-history-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.merak-history-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Native <details> collapsible deleted content blocks (Notion red-brown card) */
+details.merak-diff-deleted {
+  border-radius: 6px;
+  border: 1px solid rgba(212, 76, 71, 0.36);
+  background: rgba(212, 76, 71, 0.11);
+  margin-block: 10px;
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+details.merak-diff-deleted[data-active-change="true"] {
+  border-color: rgba(235, 87, 87, 0.8);
+  box-shadow: 0 0 0 2px rgba(235, 87, 87, 0.25);
+}
+
+details.merak-diff-deleted > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: #e16259;
+  background: rgba(212, 76, 71, 0.08);
+  border-bottom: 1px solid transparent;
+}
+
+details.merak-diff-deleted[open] > summary {
+  border-bottom-color: rgba(212, 76, 71, 0.22);
+}
+
+details.merak-diff-deleted > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.merak-diff-deleted > summary .merak-diff-deleted-chevron {
+  transition: transform 160ms ease;
+  flex-shrink: 0;
+}
+
+details.merak-diff-deleted:not([open]) > summary .merak-diff-deleted-chevron {
+  transform: rotate(180deg);
+}
+
+details.merak-diff-deleted::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.merak-diff-deleted:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.merak-diff-deleted::details-content {
+    transition: block-size 220ms ease, content-visibility 220ms ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.merak-diff-deleted-body {
+  padding: 10px 14px;
+  opacity: 0.92;
+}
+
+/* Modified block (Notion blue outline + inline diff spans) */
+.merak-diff-modified {
+  border-radius: 6px;
+  border: 1.5px solid rgba(78, 148, 236, 0.65);
+  background: rgba(78, 148, 236, 0.06);
+  padding: 6px 10px;
+  margin-inline: -10px;
+  margin-block: 6px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.merak-diff-modified[data-active-change="true"] {
+  border-color: #4e94ec;
+  box-shadow: 0 0 0 2px rgba(78, 148, 236, 0.28);
+}
+
+/* Inserted block (clean blue/accent left highlight) */
+.merak-diff-inserted {
+  border-radius: 6px;
+  border-left: 3px solid #4e94ec;
+  background: rgba(78, 148, 236, 0.09);
+  padding: 4px 10px;
+  margin-inline: -10px;
+  margin-block: 6px;
+  transition: box-shadow 140ms ease;
+}
+
+.merak-diff-inserted[data-active-change="true"] {
+  box-shadow: 0 0 0 2px rgba(78, 148, 236, 0.3);
+}
+
+.merak-inline-del {
+  text-decoration: line-through;
+  opacity: 0.56;
+  background: rgba(212, 76, 71, 0.14);
+  border-radius: 2px;
+  padding-inline: 2px;
+}
+
+.merak-inline-ins {
+  color: #4e94ec;
+  background: rgba(78, 148, 236, 0.14);
+  border-radius: 2px;
+  padding-inline: 2px;
+}
+
+/* Rendered Markdown prose inside Version History preview */
+.merak-history-prose {
+  font-size: 15px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.merak-history-prose h1 {
+  font-size: 1.75em;
+  font-weight: 700;
+  margin: 1.1em 0 0.4em;
+  line-height: 1.3;
+}
+
+.merak-history-prose h2 {
+  font-size: 1.42em;
+  font-weight: 650;
+  margin: 1em 0 0.35em;
+  line-height: 1.35;
+}
+
+.merak-history-prose h3 {
+  font-size: 1.18em;
+  font-weight: 600;
+  margin: 0.85em 0 0.3em;
+  line-height: 1.4;
+}
+
+.merak-history-prose h4,
+.merak-history-prose h5,
+.merak-history-prose h6 {
+  font-size: 1em;
+  font-weight: 600;
+  margin: 0.7em 0 0.25em;
+}
+
+.merak-history-prose p {
+  margin: 0.35em 0;
+}
+
+.merak-history-prose code.merak-inline-code {
+  font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(135, 131, 120, 0.18);
+  color: #eb5757;
+}
+
+.merak-history-prose blockquote {
+  margin: 0.5em 0;
+  padding: 4px 0 4px 14px;
+  border-left: 3px solid currentColor;
+  opacity: 0.88;
+}
+
+.merak-history-prose pre.merak-history-code {
+  margin: 0.6em 0;
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.1);
+  overflow-x: auto;
+  font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.merak-history-prose table.merak-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 13.5px;
+}
+
+.merak-history-prose table.merak-history-table th,
+.merak-history-prose table.merak-history-table td {
+  border: 1px solid rgba(127, 127, 127, 0.26);
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.merak-history-prose table.merak-history-table th {
+  font-weight: 600;
+  background: rgba(127, 127, 127, 0.08);
+}
+
+.merak-history-prose hr {
+  border: 0;
+  border-top: 1px solid rgba(127, 127, 127, 0.25);
+  margin: 14px 0;
+}
+
+/* Unified diff code lines for Excalidraw / Canvas / HTML / Raw mode */
+.merak-raw-diff-line {
+  display: grid;
+  grid-template-columns: 44px 44px 18px minmax(0, 1fr);
+  font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-inline: 8px;
+}
+
+.merak-raw-diff-line[data-kind="insert"] {
+  background: rgba(77, 171, 154, 0.14);
+}
+
+.merak-raw-diff-line[data-kind="delete"] {
+  background: rgba(212, 76, 71, 0.14);
+}
+
+.merak-raw-diff-line[data-kind="hunk"] {
+  background: rgba(78, 148, 236, 0.12);
+  color: #4e94ec;
+  padding-block: 3px;
+  font-weight: 500;
+}
+
+.merak-raw-diff-num {
+  opacity: 0.45;
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+}

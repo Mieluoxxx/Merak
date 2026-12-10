@@ -11,6 +11,7 @@ import {
   ArrowLeftRight,
   Bot,
   Check,
+  Clock,
   Copy,
   History,
   Lock,
@@ -39,6 +40,7 @@ export interface NodeMenuPopoverProps {
     appearance?: Partial<NodeAppearance>;
   }) => Promise<void>;
   onOpenHistory: () => void;
+  onOpenUpdates?: () => void;
 }
 
 const styles = stylex.create({
@@ -279,6 +281,7 @@ export function NodeMenuPopover({
   draftContent,
   onUpdateMeta,
   onOpenHistory,
+  onOpenUpdates,
 }: NodeMenuPopoverProps) {
   const [open, setOpen] = useState(false);
   const [idCopied, setIdCopied] = useState(false);
@@ -473,9 +476,27 @@ export function NodeMenuPopover({
             <span {...stylex.props(styles.rowIcon)}>
               <History size={14} />
             </span>
-            <span>Version history</span>
+            <span>版本历史</span>
           </span>
         </button>
+
+        {onOpenUpdates ? (
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onOpenUpdates();
+            }}
+            {...stylex.props(styles.toggleRow)}
+          >
+            <span {...stylex.props(styles.rowLeft)}>
+              <span {...stylex.props(styles.rowIcon)}>
+                <Clock size={14} />
+              </span>
+              <span>所有更新和数据分析</span>
+            </span>
+          </button>
+        ) : null}
 
         {isDoc ? (
           <button

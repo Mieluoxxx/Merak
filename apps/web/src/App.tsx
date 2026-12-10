@@ -4,6 +4,7 @@ import type {
   NodeProperties,
   NodePropertiesPatch,
   NodeType,
+  SpaceDto,
 } from "@merak/shared";
 import {
   Badge,
@@ -18,7 +19,7 @@ import {
 import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Blocks, Eye, FileText, Folder, Lock, Network, PenTool, Users } from "lucide-react";
+import { Blocks, Clock, Eye, FileText, Folder, Lock, Network, PenTool, Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -31,6 +32,7 @@ import { BrandLogo } from "./components/BrandLogo.js";
 import { AssetEditorRouter } from "./editors/AssetEditorRouter.js";
 import { NodeHistoryDrawer } from "./editors/NodeHistoryDrawer.js";
 import { NodeMenuPopover } from "./editors/NodeMenuPopover.js";
+import { NodeUpdatesPanel } from "./editors/NodeUpdatesPanel.js";
 import { type WorkbenchView } from "./features/agent/bridge.js";
 import {
   createNodeSaveQueue,
@@ -43,6 +45,7 @@ import {
   fetchSpaces,
   redeemInviteCode,
   updateNode,
+  updateSpace,
   uploadMediaFile,
   workspaceQueryKeys,
 } from "./features/api/workspace-api.js";
@@ -89,10 +92,7 @@ const styles = stylex.create({
       ":hover": colors.bgHover,
       ":focus": colors.bgElevated,
     },
-    borderColor: {
-      default: "transparent",
-      ":focus": colors.border,
-    },
+    borderColor: "transparent",
     fontSize: font.sizeMd,
     fontWeight: 600,
     color: colors.text,
@@ -191,10 +191,15 @@ export function App() {
   const [draft, setDraft] = useState<{ nodeId: string; content: string; title: string } | null>(
     null,
   );
+  const [spaceNameDraft, setSpaceNameDraft] = useState<{ spaceId: string; name: string } | null>(
+    null,
+  );
   const [isDirty, setIsDirty] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [editorHeaderSlot, setEditorHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyInitialVersion, setHistoryInitialVersion] = useState<number | null>(null);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
   const [headerShareOpen, setHeaderShareOpen] = useState(false);
   const [collabResetNonce, setCollabResetNonce] = useState(0);
 
@@ -207,8 +212,11 @@ export function App() {
   const redeemedInviteRef = useRef<string | null>(null);
   const stagedPatchRef = useRef<Map<string, NodePatchPayload>>(new Map());
   const activeNodeRef = useRef<NodeDetailDto | null>(null);
+  const activeSpaceRef = useRef<SpaceDto | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const spaceNameDraftRef = useRef(spaceNameDraft);
+  spaceNameDraftRef.current = spaceNameDraft;
 
   const isAuthenticated = Boolean(session.data?.user);
 
@@ -230,6 +238,84 @@ export function App() {
     () => (effectiveSpaceId ? spaces.find((s) => s.id === effectiveSpaceId) ?? null : null),
     [effectiveSpaceId, spaces],
   );
+  activeSpaceRef.current = activeSpace;
+
+  const effectiveSpaceNameDraft =
+    activeSpace && spaceNameDraft?.spaceId === activeSpace.id
+      ? spaceNameDraft.name
+      : (activeSpace?.name ?? "");
+
+  useEffect(() => {
+    setSpaceNameDraft((prev) =>
+      prev && prev.spaceId === activeSpace?.id ? null : prev,
+    );
+  }, [activeSpace?.id, activeSpace?.name]);
+
+  const renameActiveSpaceMutation = useMutation({
+    mutationFn: ({ spaceId, name }: { spaceId: string; name: string }) =>
+      updateSpace(spaceId, { name }),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<SpaceDto[]>(workspaceQueryKeys.spaces(), (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      setSpaceNameDraft((prev) => (prev?.spaceId === updated.id ? null : prev));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() }),
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaceInvites(updated.id) }),
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.adminInviteCodes() }),
+      ]);
+      toast.success(`Renamed project to "${updated.name}"`);
+    },
+    onError: (err, variables) => {
+      setSpaceNameDraft((prev) => (prev?.spaceId === variables.spaceId ? null : prev));
+      toast.error(err instanceof Error ? err.message : "Failed to rename project");
+    },
+  });
+
+  const handleSpaceNameChange = useCallback((nextName: string) => {
+    const target = activeSpaceRef.current;
+    if (!target || target.myRole !== "owner") return;
+    setSpaceNameDraft({ spaceId: target.id, name: nextName });
+  }, []);
+
+  const handleSpaceNameCommit = useCallback(() => {
+    const target = activeSpaceRef.current;
+    if (!target || target.myRole !== "owner" || renameActiveSpaceMutation.isPending) return;
+    const currentDraft =
+      spaceNameDraftRef.current?.spaceId === target.id
+        ? spaceNameDraftRef.current.name
+        : target.name;
+    const trimmed = currentDraft.trim();
+    if (!trimmed || trimmed === target.name) {
+      setSpaceNameDraft(null);
+      return;
+    }
+    if (trimmed.length > 120) {
+      toast.error("Project name must be 120 characters or fewer");
+      setSpaceNameDraft(null);
+      return;
+    }
+    setSpaceNameDraft({ spaceId: target.id, name: trimmed });
+    renameActiveSpaceMutation.mutate({ spaceId: target.id, name: trimmed });
+  }, [renameActiveSpaceMutation]);
+
+  const handleSpaceNameKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      event.currentTarget.blur();
+    } else if (event.key === "Escape") {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+      spaceNameDraftRef.current = null;
+      setSpaceNameDraft(null);
+      event.currentTarget.blur();
+    }
+  }, []);
 
   // If a signed-in user opens a project invite link (?invite=MRK-XXXX-XXXX), redeem it directly.
   useEffect(() => {
@@ -698,8 +784,15 @@ export function App() {
   const handleTitleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
       if (event.key === "Enter") {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          return;
+        }
+        event.preventDefault();
         event.currentTarget.blur();
       } else if (event.key === "Escape" && activeNodeRef.current) {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          return;
+        }
         const target = activeNodeRef.current;
         if (titleTimerRef.current) {
           clearTimeout(titleTimerRef.current);
@@ -974,6 +1067,18 @@ export function App() {
         onKeyDown={handleTitleKeyDown}
         {...stylex.props(styles.titleInput)}
       />
+    ) : activeView === "workspace" && activeSpace && activeSpace.myRole === "owner" ? (
+      <Input
+        aria-label="Project name"
+        maxLength={120}
+        enterKeyHint="done"
+        value={effectiveSpaceNameDraft}
+        disabled={renameActiveSpaceMutation.isPending}
+        onValueChange={handleSpaceNameChange}
+        onBlur={handleSpaceNameCommit}
+        onKeyDown={handleSpaceNameKeyDown}
+        {...stylex.props(styles.titleInput)}
+      />
     ) : undefined;
 
   const headerActions =
@@ -1027,11 +1132,27 @@ export function App() {
           </Button>
         ) : null}
         {activeNode ? (
+          <Button
+            type="button"
+            data-variant="ghost"
+            aria-label="所有更新和数据分析"
+            aria-pressed={updatesOpen}
+            title="所有更新和数据分析"
+            onClick={() => setUpdatesOpen((prev) => !prev)}
+          >
+            <Clock size={14} />
+          </Button>
+        ) : null}
+        {activeNode ? (
           <NodeMenuPopover
             node={activeNode}
             draftContent={effectiveDraftContent}
             onUpdateMeta={handleUpdateMeta}
-            onOpenHistory={() => setHistoryOpen(true)}
+            onOpenHistory={() => {
+              setHistoryInitialVersion(null);
+              setHistoryOpen(true);
+            }}
+            onOpenUpdates={() => setUpdatesOpen(true)}
           />
         ) : null}
       </>
@@ -1055,6 +1176,21 @@ export function App() {
       reportPresenceActivityRef={reportPresenceActivityRef}
       headerTitle={headerTitle}
       headerActions={headerActions}
+      rightPanel={
+        activeNode ? (
+          <NodeUpdatesPanel
+            open={updatesOpen}
+            onClose={() => setUpdatesOpen(false)}
+            node={activeNode}
+            spaceName={activeNodeSpace?.name}
+            draftContent={effectiveDraftContent}
+            onOpenVersionHistory={(version) => {
+              setHistoryInitialVersion(version ?? null);
+              setHistoryOpen(true);
+            }}
+          />
+        ) : null
+      }
       onNodeCreated={(created) => {
         setActiveSpaceId(created.spaceId);
         setSelectedNodeId(created.id);
@@ -1068,7 +1204,21 @@ export function App() {
       onSignedOut={handleSignedOut}
     >
       {selectedNodeId && nodeQuery.isLoading ? (
-        <div {...stylex.props(styles.loadingScreen)}>Loading asset...</div>
+        <div
+          className="merak-doc-skeleton merak-doc-skeleton--page"
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+          aria-label="Loading document"
+        >
+          <div className="merak-doc-skeleton-title" />
+          <div className="merak-doc-skeleton-line" style={{ width: "84%" }} />
+          <div className="merak-doc-skeleton-line" style={{ width: "92%" }} />
+          <div className="merak-doc-skeleton-line" style={{ width: "64%" }} />
+          <div className="merak-doc-skeleton-gap" />
+          <div className="merak-doc-skeleton-line" style={{ width: "88%" }} />
+          <div className="merak-doc-skeleton-line" style={{ width: "74%" }} />
+        </div>
       ) : activeNode && editorNodeValue ? (
         <div {...stylex.props(styles.editorContainer)}>
           <AssetEditorRouter
@@ -1185,12 +1335,21 @@ export function App() {
       )}
       </WorkbenchLayout>
       {activeNode ? (
-        <NodeHistoryDrawer
-          open={historyOpen}
-          onOpenChange={setHistoryOpen}
-          node={activeNode}
-          onRestored={handleRevisionRestored}
-        />
+        <ThemeScope theme={themeMode}>
+          <NodeHistoryDrawer
+            open={historyOpen}
+            onOpenChange={(nextOpen) => {
+              setHistoryOpen(nextOpen);
+              if (!nextOpen) {
+                setHistoryInitialVersion(null);
+              }
+            }}
+            node={activeNode}
+            initialVersion={historyInitialVersion}
+            readOnly={isViewerRole}
+            onRestored={handleRevisionRestored}
+          />
+        </ThemeScope>
       ) : null}
       <SpaceShareDialog
         space={activeNodeSpace}

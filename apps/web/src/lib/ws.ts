@@ -685,6 +685,9 @@ export function invalidateQueriesForWsEvent(
       void queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.spaceInvites(event.spaceId),
       });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceQueryKeys.adminInviteCodes(),
+      });
       break;
     case "media.created":
     case "media.deleted":

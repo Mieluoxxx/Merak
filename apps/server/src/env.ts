@@ -80,6 +80,11 @@ const envSchema = z.object({
   BACKUP_ENABLED: z.string().optional(),
   BACKUP_INTERVAL_HOURS: z.coerce.number().min(0.25).max(24 * 30).default(6),
   BACKUP_RETENTION_COUNT: z.coerce.number().int().min(1).max(365).default(30),
+  REVISION_GC_ENABLED: z.string().optional(),
+  REVISION_GC_INTERVAL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+  REVISION_GC_GRACE_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+  REVISION_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).optional(),
+  REVISION_RETENTION_MAX_PER_NODE: z.coerce.number().int().min(10).max(10000).optional(),
   BETTER_AUTH_SECRET: z.string().min(16).optional(),
   PUBLIC_BASE_URL: z.string().url().optional(),
   PUBLIC_WS_URL: z.string().optional(),
@@ -208,6 +213,10 @@ const backupEnabled =
   dbProvider === "sqlite"
     ? parseBooleanFlag(parsed.BACKUP_ENABLED, parsed.NODE_ENV !== "test")
     : false;
+const revisionGcEnabled = parseBooleanFlag(
+  parsed.REVISION_GC_ENABLED,
+  parsed.NODE_ENV !== "test",
+);
 const useSecureCookies =
   betterAuthUrl.startsWith("https://") ||
   Boolean(publicBaseUrl?.startsWith("https://"));
@@ -243,6 +252,7 @@ export const env = {
   STATIC_DIR: staticDir,
   ADMIN_EMAILS: adminEmails as readonly string[],
   BACKUP_ENABLED: backupEnabled,
+  REVISION_GC_ENABLED: revisionGcEnabled,
   USE_SECURE_COOKIES: useSecureCookies,
   DATA_DIR: resolvedDataDir,
   DB_PATH: parsed.DB_PATH ? path.resolve(parsed.DB_PATH) : path.join(resolvedDataDir, "merak.db"),

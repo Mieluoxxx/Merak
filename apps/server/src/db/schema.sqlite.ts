@@ -195,18 +195,30 @@ export const nodes = sqliteTable(
   ],
 );
 
-export const revisionBlobs = sqliteTable("revision_blobs", {
-  sha256: text("sha256").primaryKey(),
-  encoding: text("encoding", { enum: ["utf8", "gzip"] })
-    .notNull()
-    .default("utf8"),
-  rawBytes: integer("raw_bytes").notNull(),
-  storedBytes: integer("stored_bytes").notNull(),
-  data: blob("data", { mode: "buffer" }).notNull(),
-  createdAt: text("created_at")
-    .notNull()
-    .default(sql`(datetime('now'))`),
-});
+export const revisionBlobs = sqliteTable(
+  "revision_blobs",
+  {
+    sha256: text("sha256").primaryKey(),
+    encoding: text("encoding", { enum: ["utf8", "gzip", "zstd", "zstd_delta"] })
+      .notNull()
+      .default("utf8"),
+    rawBytes: integer("raw_bytes").notNull(),
+    storedBytes: integer("stored_bytes").notNull(),
+    deltaBaseSha256: text("delta_base_sha256").references(
+      (): AnySQLiteColumn => revisionBlobs.sha256,
+    ),
+    deltaDepth: integer("delta_depth").notNull().default(0),
+    chainStoredBytes: integer("chain_stored_bytes").notNull().default(0),
+    data: blob("data", { mode: "buffer" }).notNull(),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    lastTouchedAt: text("last_touched_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index("revision_blobs_base_idx").on(table.deltaBaseSha256)],
+);
 
 export const nodeRevisions = sqliteTable(
   "node_revisions",
@@ -229,6 +241,8 @@ export const nodeRevisions = sqliteTable(
     tokenName: text("token_name"),
     summary: text("summary"),
     editCount: integer("edit_count").notNull().default(1),
+    isPinned: integer("is_pinned", { mode: "boolean" }).notNull().default(false),
+    pinLabel: text("pin_label"),
     createdAt: text("created_at")
       .notNull()
       .default(sql`(datetime('now'))`),

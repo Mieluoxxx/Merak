@@ -295,12 +295,25 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
 
     CREATE TABLE IF NOT EXISTS revision_blobs (
       sha256 TEXT PRIMARY KEY,
-      encoding TEXT NOT NULL DEFAULT 'utf8' CHECK (encoding IN ('utf8', 'gzip')),
+      encoding TEXT NOT NULL DEFAULT 'utf8' CHECK (encoding IN ('utf8', 'gzip', 'zstd', 'zstd_delta')),
       raw_bytes INTEGER NOT NULL,
       stored_bytes INTEGER NOT NULL,
+      delta_base_sha256 TEXT REFERENCES revision_blobs(sha256),
+      delta_depth INTEGER NOT NULL DEFAULT 0,
+      chain_stored_bytes INTEGER NOT NULL DEFAULT 0,
       data BLOB NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_touched_at TEXT NOT NULL DEFAULT (datetime('now')),
+      CHECK (
+        (encoding = 'zstd_delta' AND delta_base_sha256 IS NOT NULL AND delta_base_sha256 <> sha256 AND delta_depth > 0)
+        OR
+        (encoding <> 'zstd_delta' AND delta_base_sha256 IS NULL AND delta_depth = 0)
+      )
     );
+
+    CREATE INDEX IF NOT EXISTS revision_blobs_base_idx
+      ON revision_blobs(delta_base_sha256)
+      WHERE delta_base_sha256 IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS node_revisions (
       id TEXT PRIMARY KEY,
@@ -315,6 +328,8 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       token_name TEXT,
       summary TEXT,
       edit_count INTEGER NOT NULL DEFAULT 1,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      pin_label TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -534,8 +549,9 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       `);
 
       const insertBlob = conn.prepare(
-        `INSERT OR IGNORE INTO revision_blobs (sha256, encoding, raw_bytes, stored_bytes, data, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO revision_blobs (
+          sha256, encoding, raw_bytes, stored_bytes, delta_base_sha256, delta_depth, chain_stored_bytes, data, created_at, last_touched_at
+        ) VALUES (?, ?, ?, ?, NULL, 0, ?, ?, ?, ?)`,
       );
       const insertRev = conn.prepare(
         `INSERT INTO node_revisions_cas (
@@ -551,7 +567,9 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
           blob.encoding,
           blob.rawBytes,
           blob.storedBytes,
+          blob.storedBytes,
           blob.data,
+          row.created_at,
           row.created_at,
         );
         insertRev.run(
@@ -581,6 +599,85 @@ function ensureSqliteDatabaseReady(conn: InstanceType<typeof Database>): void {
       `);
     });
     migrateCas();
+  }
+
+  // Upgrade existing revision_blobs table to support Zstd delta storage & touch tracking.
+  // SQLite does not allow altering CHECK constraints in place, so perform a safe 12-step rebuild.
+  const revBlobTableDef = conn
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'revision_blobs'")
+    .get() as { sql?: string } | undefined;
+  if (
+    revBlobTableDef?.sql &&
+    (!revBlobTableDef.sql.includes("zstd_delta") || !revBlobTableDef.sql.includes("delta_base_sha256"))
+  ) {
+    // PRAGMA foreign_keys must be toggled OUTSIDE a transaction in SQLite.
+    conn.pragma("foreign_keys = OFF");
+    try {
+      const rebuildBlobs = conn.transaction(() => {
+        conn.exec(`
+          DROP TABLE IF EXISTS revision_blobs_v2;
+          CREATE TABLE revision_blobs_v2 (
+            sha256 TEXT PRIMARY KEY,
+            encoding TEXT NOT NULL DEFAULT 'utf8' CHECK (encoding IN ('utf8', 'gzip', 'zstd', 'zstd_delta')),
+            raw_bytes INTEGER NOT NULL,
+            stored_bytes INTEGER NOT NULL,
+            delta_base_sha256 TEXT REFERENCES revision_blobs_v2(sha256),
+            delta_depth INTEGER NOT NULL DEFAULT 0,
+            chain_stored_bytes INTEGER NOT NULL DEFAULT 0,
+            data BLOB NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            last_touched_at TEXT NOT NULL DEFAULT (datetime('now')),
+            CHECK (
+              (encoding = 'zstd_delta' AND delta_base_sha256 IS NOT NULL AND delta_base_sha256 <> sha256 AND delta_depth > 0)
+              OR
+              (encoding <> 'zstd_delta' AND delta_base_sha256 IS NULL AND delta_depth = 0)
+            )
+          );
+          INSERT INTO revision_blobs_v2 (
+            sha256, encoding, raw_bytes, stored_bytes,
+            delta_base_sha256, delta_depth, chain_stored_bytes,
+            data, created_at, last_touched_at
+          )
+          SELECT
+            sha256, encoding, raw_bytes, stored_bytes,
+            NULL, 0, stored_bytes,
+            data, created_at, created_at
+          FROM revision_blobs;
+          DROP TABLE revision_blobs;
+          ALTER TABLE revision_blobs_v2 RENAME TO revision_blobs;
+          CREATE INDEX IF NOT EXISTS revision_blobs_base_idx
+            ON revision_blobs(delta_base_sha256)
+            WHERE delta_base_sha256 IS NOT NULL;
+        `);
+      });
+      rebuildBlobs();
+      const fkViolations = conn.pragma("foreign_key_check") as unknown[];
+      if (fkViolations.length > 0) {
+        throw new Error(
+          `Foreign key check failed after revision_blobs rebuild (${fkViolations.length} violations)`,
+        );
+      }
+    } finally {
+      conn.pragma("foreign_keys = ON");
+    }
+  } else {
+    conn.exec(`
+      CREATE INDEX IF NOT EXISTS revision_blobs_base_idx
+        ON revision_blobs(delta_base_sha256)
+        WHERE delta_base_sha256 IS NOT NULL;
+    `);
+  }
+
+  const latestRevCols = new Set(
+    (conn.prepare("PRAGMA table_info(node_revisions)").all() as Array<{ name: string }>).map(
+      (col) => col.name,
+    ),
+  );
+  if (!latestRevCols.has("is_pinned")) {
+    conn.exec("ALTER TABLE node_revisions ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!latestRevCols.has("pin_label")) {
+    conn.exec("ALTER TABLE node_revisions ADD COLUMN pin_label TEXT");
   }
 }
 
@@ -724,11 +821,20 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
 
         CREATE TABLE IF NOT EXISTS revision_blobs (
           sha256 TEXT PRIMARY KEY,
-          encoding TEXT NOT NULL DEFAULT 'utf8' CHECK (encoding IN ('utf8', 'gzip')),
+          encoding TEXT NOT NULL DEFAULT 'utf8' CONSTRAINT revision_blobs_encoding_check CHECK (encoding IN ('utf8', 'gzip', 'zstd', 'zstd_delta')),
           raw_bytes INTEGER NOT NULL,
           stored_bytes INTEGER NOT NULL,
+          delta_base_sha256 TEXT REFERENCES revision_blobs(sha256),
+          delta_depth INTEGER NOT NULL DEFAULT 0,
+          chain_stored_bytes INTEGER NOT NULL DEFAULT 0,
           data BYTEA NOT NULL,
-          created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+          created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+          last_touched_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+          CONSTRAINT revision_blobs_delta_invariant_check CHECK (
+            (encoding = 'zstd_delta' AND delta_base_sha256 IS NOT NULL AND delta_base_sha256 <> sha256 AND delta_depth > 0)
+            OR
+            (encoding <> 'zstd_delta' AND delta_base_sha256 IS NULL AND delta_depth = 0)
+          )
         );
 
         CREATE TABLE IF NOT EXISTS node_revisions (
@@ -744,9 +850,72 @@ async function ensurePostgresDatabaseReady(pool: pg.Pool): Promise<void> {
           token_name TEXT,
           summary TEXT,
           edit_count INTEGER NOT NULL DEFAULT 1,
+          is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+          pin_label TEXT,
           created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
           updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
         );
+
+        ALTER TABLE revision_blobs
+          ADD COLUMN IF NOT EXISTS delta_base_sha256 TEXT REFERENCES revision_blobs(sha256),
+          ADD COLUMN IF NOT EXISTS delta_depth INTEGER NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS chain_stored_bytes INTEGER NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS last_touched_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+
+        UPDATE revision_blobs
+          SET chain_stored_bytes = stored_bytes
+          WHERE chain_stored_bytes = 0 AND stored_bytes > 0;
+
+        UPDATE revision_blobs
+          SET last_touched_at = created_at
+          WHERE last_touched_at IS NULL OR last_touched_at = '';
+
+        DO $$
+        DECLARE
+          constraint_rec RECORD;
+        BEGIN
+          FOR constraint_rec IN
+            SELECT c.conname
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            WHERE t.relname = 'revision_blobs'
+              AND c.contype = 'c'
+              AND pg_get_constraintdef(c.oid) ILIKE '%encoding%'
+              AND c.conname NOT IN ('revision_blobs_encoding_check', 'revision_blobs_delta_invariant_check')
+          LOOP
+            EXECUTE format('ALTER TABLE revision_blobs DROP CONSTRAINT IF EXISTS %I', constraint_rec.conname);
+          END LOOP;
+
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'revision_blobs_encoding_check'
+          ) THEN
+            ALTER TABLE revision_blobs
+              ADD CONSTRAINT revision_blobs_encoding_check
+              CHECK (encoding IN ('utf8', 'gzip', 'zstd', 'zstd_delta'));
+          END IF;
+
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'revision_blobs_delta_invariant_check'
+          ) THEN
+            ALTER TABLE revision_blobs
+              ADD CONSTRAINT revision_blobs_delta_invariant_check
+              CHECK (
+                (encoding = 'zstd_delta' AND delta_base_sha256 IS NOT NULL AND delta_base_sha256 <> sha256 AND delta_depth > 0)
+                OR
+                (encoding <> 'zstd_delta' AND delta_base_sha256 IS NULL AND delta_depth = 0)
+              );
+          END IF;
+        END $$;
+
+        ALTER TABLE revision_blobs ALTER COLUMN data SET STORAGE EXTERNAL;
+
+        CREATE INDEX IF NOT EXISTS revision_blobs_base_idx
+          ON revision_blobs(delta_base_sha256)
+          WHERE delta_base_sha256 IS NOT NULL;
+
+        ALTER TABLE node_revisions
+          ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS pin_label TEXT;
 
         CREATE UNIQUE INDEX IF NOT EXISTS node_revisions_node_ver_idx
           ON node_revisions(node_id, version);

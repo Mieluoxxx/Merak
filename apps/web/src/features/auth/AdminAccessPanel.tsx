@@ -25,9 +25,19 @@ import {
   FieldLabel,
   Inline,
   Input,
+  Radio,
+  RadioGroup,
+  RadioIndicator,
   SegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectItemIndicator,
+  SelectItemText,
+  SelectTrigger,
+  SelectValue,
   Stack,
   toast,
 } from "@merak/ui";
@@ -386,14 +396,6 @@ const styles = stylex.create({
     opacity: 0.5,
     cursor: "not-allowed",
   },
-  nativeRadio: {
-    margin: 0,
-    width: "16px",
-    height: "16px",
-    flexShrink: 0,
-    accentColor: colors.accent,
-    cursor: "inherit",
-  },
   radioCardBody: {
     display: "flex",
     alignItems: "center",
@@ -413,69 +415,6 @@ const styles = stylex.create({
   radioCardTag: {
     fontSize: font.sizeXs,
     color: colors.textSubtle,
-  },
-  pillGridTwo: {
-    display: "grid",
-    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-    gap: "6px",
-  },
-  expiryGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-    gap: "6px",
-  },
-  expiryPill: {
-    position: "relative",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: {
-      default: "38px",
-      [COARSE_POINTER_MEDIA]: "44px",
-    },
-    paddingBlock: space.xs,
-    paddingInline: space.xs,
-    borderRadius: radius.md,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: {
-      default: colors.border,
-      ":hover": colors.textSubtle,
-    },
-    backgroundColor: {
-      default: colors.bgSubtle,
-      ":hover": colors.bgHover,
-    },
-    color: colors.textMuted,
-    fontSize: font.sizeSm,
-    fontWeight: 500,
-    textAlign: "center",
-    cursor: "pointer",
-    userSelect: "none",
-    transition: "background-color 140ms ease, border-color 140ms ease, color 140ms ease",
-  },
-  expiryPillChecked: {
-    borderColor: {
-      default: colors.accent,
-      ":hover": colors.accent,
-    },
-    backgroundColor: {
-      default: colors.accentSubtle,
-      ":hover": colors.accentSubtle,
-    },
-    color: colors.text,
-    fontWeight: 600,
-  },
-  visuallyHiddenInput: {
-    position: "absolute",
-    clipPath: "inset(50%)",
-    overflow: "hidden",
-    width: "1px",
-    height: "1px",
-    margin: "-1px",
-    padding: 0,
-    borderWidth: 0,
-    whiteSpace: "nowrap",
   },
   dialogFooter: {
     marginTop: "4px",
@@ -1570,7 +1509,18 @@ export function AdminAccessPanel() {
 
               <fieldset {...stylex.props(styles.fieldset)}>
                 <legend {...stylex.props(styles.legend)}>Destination</legend>
-                <div {...stylex.props(styles.radioCardStack)}>
+                <RadioGroup<"personal" | "project">
+                  name={`${formIdPrefix}-destination`}
+                  value={effectiveTargetScope}
+                  onValueChange={(next) => {
+                    if (next === "personal") {
+                      setTargetScope("personal");
+                    } else if (next === "project" && canGrantToProject) {
+                      setTargetScope("project");
+                    }
+                  }}
+                  {...stylex.props(styles.radioCardStack)}
+                >
                   <label
                     data-merak-radio-card="true"
                     {...stylex.props(
@@ -1578,14 +1528,9 @@ export function AdminAccessPanel() {
                       effectiveTargetScope === "personal" && styles.radioCardChecked,
                     )}
                   >
-                    <input
-                      type="radio"
-                      name={`${formIdPrefix}-destination`}
-                      value="personal"
-                      checked={effectiveTargetScope === "personal"}
-                      onChange={() => setTargetScope("personal")}
-                      {...stylex.props(styles.nativeRadio)}
-                    />
+                    <Radio value="personal">
+                      <RadioIndicator />
+                    </Radio>
                     <span {...stylex.props(styles.radioCardBody)}>
                       <span {...stylex.props(styles.radioCardTitle)}>
                         Account Registration Only
@@ -1601,85 +1546,63 @@ export function AdminAccessPanel() {
                       !canGrantToProject && styles.radioCardDisabled,
                     )}
                   >
-                    <input
-                      type="radio"
-                      name={`${formIdPrefix}-destination`}
-                      value="project"
-                      checked={effectiveTargetScope === "project"}
-                      disabled={!canGrantToProject}
-                      onChange={() => {
-                        if (canGrantToProject) setTargetScope("project");
-                      }}
-                      {...stylex.props(styles.nativeRadio)}
-                    />
+                    <Radio value="project" disabled={!canGrantToProject}>
+                      <RadioIndicator />
+                    </Radio>
                     <span {...stylex.props(styles.radioCardBody)}>
                       <span {...stylex.props(styles.radioCardTitle)}>
                         Also Join a Project
                       </span>
                     </span>
                   </label>
-                </div>
+                </RadioGroup>
               </fieldset>
 
               {effectiveTargetScope === "project" && canGrantToProject ? (
                 <>
                   <Field name="invite-space">
                     <FieldLabel>Project</FieldLabel>
-                    <select
+                    <Select<string>
                       value={effectiveSpaceId}
-                      onChange={(e) => setSelectedSpaceId(e.target.value)}
-                      style={{
-                        width: "100%",
-                        height: "36px",
-                        paddingInline: "10px",
-                        borderRadius: "8px",
-                        border: "1px solid var(--merak-border, #d4d4d8)",
-                        background: "var(--merak-bg, transparent)",
-                        color: "inherit",
-                        fontSize: "14px",
+                      onValueChange={(next) => {
+                        if (next) setSelectedSpaceId(next);
+                      }}
+                      itemToLabel={(id) => {
+                        const match = ownedSpaces.find((item) => item.id === id);
+                        return match ? `${match.name} (${match.visibility})` : id;
                       }}
                     >
-                      {ownedSpaces.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.visibility})
-                        </option>
-                      ))}
-                    </select>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select a project" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {ownedSpaces.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            <SelectItemText>
+                              {s.name} ({s.visibility})
+                            </SelectItemText>
+                            <SelectItemIndicator />
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </Field>
 
-                  <fieldset {...stylex.props(styles.fieldset)}>
-                    <legend {...stylex.props(styles.legend)}>Project Role</legend>
-                    <div {...stylex.props(styles.pillGridTwo)}>
-                      {(
-                        [
-                          { value: "editor", label: "Editor" },
-                          { value: "viewer", label: "Viewer" },
-                        ] as const
-                      ).map((opt) => {
-                        const checked = grantRole === opt.value;
-                        return (
-                          <label
-                            key={opt.value}
-                            data-merak-radio-card="true"
-                            {...stylex.props(
-                              styles.expiryPill,
-                              checked && styles.expiryPillChecked,
-                            )}
-                          >
-                            <input
-                              type="radio"
-                              name={`${formIdPrefix}-role`}
-                              value={opt.value}
-                              checked={checked}
-                              onChange={() => setGrantRole(opt.value)}
-                              {...stylex.props(styles.visuallyHiddenInput)}
-                            />
-                            <span>{opt.label}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </fieldset>
+                  <Field name="invite-role">
+                    <FieldLabel>Project Role</FieldLabel>
+                    <SegmentedControl<InviteGrantRole>
+                      value={grantRole}
+                      onValueChange={(next) => {
+                        if (next === "editor" || next === "viewer") {
+                          setGrantRole(next);
+                        }
+                      }}
+                    >
+                      <SegmentedControlIndicator />
+                      <SegmentedControlItem value="editor">Editor</SegmentedControlItem>
+                      <SegmentedControlItem value="viewer">Viewer</SegmentedControlItem>
+                    </SegmentedControl>
+                  </Field>
                 </>
               ) : null}
 
@@ -1719,34 +1642,22 @@ export function AdminAccessPanel() {
                 ) : null}
               </Field>
 
-              <fieldset {...stylex.props(styles.fieldset)}>
-                <legend {...stylex.props(styles.legend)}>Expires</legend>
-                <div {...stylex.props(styles.expiryGrid)}>
-                  {EXPIRY_OPTIONS.map((opt) => {
-                    const checked = expiryChoice === opt.value;
-                    return (
-                      <label
-                        key={opt.value}
-                        data-merak-radio-card="true"
-                        {...stylex.props(
-                          styles.expiryPill,
-                          checked && styles.expiryPillChecked,
-                        )}
-                      >
-                        <input
-                          type="radio"
-                          name={`${formIdPrefix}-expiry`}
-                          value={opt.value}
-                          checked={checked}
-                          onChange={() => setExpiryChoice(opt.value)}
-                          {...stylex.props(styles.visuallyHiddenInput)}
-                        />
-                        <span>{opt.label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </fieldset>
+              <Field name="invite-expiry">
+                <FieldLabel>Expires</FieldLabel>
+                <SegmentedControl<string>
+                  value={expiryChoice}
+                  onValueChange={(next) => {
+                    if (next) setExpiryChoice(next);
+                  }}
+                >
+                  <SegmentedControlIndicator />
+                  {EXPIRY_OPTIONS.map((opt) => (
+                    <SegmentedControlItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SegmentedControlItem>
+                  ))}
+                </SegmentedControl>
+              </Field>
 
               {formError ? (
                 <div role="alert" {...stylex.props(styles.errorBanner)}>

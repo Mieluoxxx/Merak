@@ -7,6 +7,8 @@ import type {
 import {
   Badge,
   Button,
+  Checkbox,
+  CheckboxIndicator,
   Input,
   Popover,
   PopoverContent,
@@ -468,13 +470,14 @@ function PropertyValueEditor({
 
   if (value.type === "checkbox") {
     return (
-      <input
-        type="checkbox"
+      <Checkbox
         aria-label={propKey}
         checked={value.value}
         disabled={readOnly}
-        onChange={(e) => onCommit({ type: "checkbox", value: e.target.checked })}
-      />
+        onCheckedChange={(next) => onCommit({ type: "checkbox", value: next === true })}
+      >
+        <CheckboxIndicator />
+      </Checkbox>
     );
   }
 

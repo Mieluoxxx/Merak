@@ -2,6 +2,16 @@ import type {
   CommentMessageDto,
   CommentThreadDto,
 } from "@merak/shared";
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuItemIcon,
+  MenuTrigger,
+} from "@merak/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
@@ -305,26 +315,6 @@ function CommentThreadCard({
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    if (!openMenuMessageId) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-merak-comment-menu-root="true"]')) return;
-      setOpenMenuMessageId(null);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpenMenuMessageId(null);
-      }
-    };
-    window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [openMenuMessageId]);
-
-  useEffect(() => {
     const el = cardRef.current;
     if (!el || !onHeightChange) return;
     onHeightChange(thread.id, el.getBoundingClientRect().height);
@@ -412,13 +402,14 @@ function CommentThreadCard({
             <div key={message.id} className="merak-comment-message">
               <div className="merak-comment-header">
                 <div className="merak-comment-author-row">
-                  <span className="merak-comment-avatar" aria-hidden="true">
+                  <Avatar className="merak-comment-avatar" aria-hidden="true">
                     {message.author.image ? (
-                      <img src={message.author.image} alt="" className="merak-comment-avatar-img" />
-                    ) : (
-                      getAuthorInitial(message.author.name, message.author.email)
-                    )}
-                  </span>
+                      <AvatarImage src={message.author.image} alt="" />
+                    ) : null}
+                    <AvatarFallback>
+                      {getAuthorInitial(message.author.name, message.author.email)}
+                    </AvatarFallback>
+                  </Avatar>
                   <span className="merak-comment-author">{message.author.name}</span>
                   <span className="merak-comment-time">{formatRelativeTime(message.createdAt)}</span>
                 </div>
@@ -446,75 +437,78 @@ function CommentThreadCard({
                     ) : null}
 
                     {isOwn || (isFirst && currentUserId !== null && thread.createdBy === currentUserId) ? (
-                      <button
-                        type="button"
-                        className="merak-comment-action-btn"
-                        aria-label="More comment actions"
-                        aria-haspopup="menu"
-                        aria-expanded={openMenuMessageId === message.id}
-                        title="More actions"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setOpenMenuMessageId((prev) => (prev === message.id ? null : message.id));
-                        }}
+                      <Menu
+                        open={openMenuMessageId === message.id}
+                        onOpenChange={(nextOpen) =>
+                          setOpenMenuMessageId(nextOpen ? message.id : null)
+                        }
                       >
-                        <MoreHorizontal size={13} />
-                      </button>
-                    ) : null}
+                        <MenuTrigger
+                          className="merak-comment-action-btn"
+                          aria-label="More comment actions"
+                          title="More actions"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <MoreHorizontal size={13} aria-hidden="true" />
+                        </MenuTrigger>
+                        <MenuContent
+                          align="end"
+                          sideOffset={4}
+                          data-merak-comments="true"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {isOwn ? (
+                            <>
+                              <MenuItem
+                                value={`comment-edit:${message.id}`}
+                                onSelect={() => startEdit(message)}
+                              >
+                                <MenuItemIcon>
+                                  <Pencil size={13} aria-hidden="true" />
+                                </MenuItemIcon>
+                                <span>Edit</span>
+                              </MenuItem>
+                              <MenuItem
+                                value={`comment-delete:${message.id}`}
+                                destructive
+                                onSelect={() => {
+                                  setOpenMenuMessageId(null);
+                                  void onDeleteMessage(thread.id, message.id);
+                                }}
+                              >
+                                <MenuItemIcon>
+                                  <Trash2 size={13} aria-hidden="true" />
+                                </MenuItemIcon>
+                                <span>
+                                  {isFirst && thread.messages.length === 1
+                                    ? "Delete"
+                                    : "Delete comment"}
+                                </span>
+                              </MenuItem>
+                            </>
+                          ) : null}
 
-                    {openMenuMessageId === message.id ? (
-                      <div
-                        className="merak-comment-more-menu"
-                        role="menu"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        {isOwn ? (
-                          <>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="merak-comment-more-item"
-                              onClick={() => startEdit(message)}
-                            >
-                              <Pencil size={13} />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="merak-comment-more-item"
-                              data-danger="true"
-                              onClick={() => {
+                          {isFirst &&
+                          (thread.messages.length > 1 ||
+                            (!isOwn &&
+                              currentUserId !== null &&
+                              thread.createdBy === currentUserId)) ? (
+                            <MenuItem
+                              value={`comment-delete-thread:${thread.id}`}
+                              destructive
+                              onSelect={() => {
                                 setOpenMenuMessageId(null);
-                                void onDeleteMessage(thread.id, message.id);
+                                void onDeleteThread(thread.id);
                               }}
                             >
-                              <Trash2 size={13} />
-                              <span>
-                                {isFirst && thread.messages.length === 1 ? "Delete" : "Delete comment"}
-                              </span>
-                            </button>
-                          </>
-                        ) : null}
-
-                        {isFirst &&
-                        (thread.messages.length > 1 ||
-                          (!isOwn && currentUserId !== null && thread.createdBy === currentUserId)) ? (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="merak-comment-more-item"
-                            data-danger="true"
-                            onClick={() => {
-                              setOpenMenuMessageId(null);
-                              void onDeleteThread(thread.id);
-                            }}
-                          >
-                            <Trash2 size={13} />
-                            <span>Delete thread</span>
-                          </button>
-                        ) : null}
-                      </div>
+                              <MenuItemIcon>
+                                <Trash2 size={13} aria-hidden="true" />
+                              </MenuItemIcon>
+                              <span>Delete thread</span>
+                            </MenuItem>
+                          ) : null}
+                        </MenuContent>
+                      </Menu>
                     ) : null}
                   </div>
                 ) : null}
@@ -573,13 +567,12 @@ function CommentThreadCard({
       {isActive && !readOnly && thread.status === "open" ? (
         <div className="merak-comment-reply-row" onClick={(e) => e.stopPropagation()}>
           {showInlineComposerAvatar ? (
-            <span className="merak-comment-avatar" aria-hidden="true">
-              {currentUserImage ? (
-                <img src={currentUserImage} alt="" className="merak-comment-avatar-img" />
-              ) : (
-                getAuthorInitial(currentUserName, currentUserEmail)
-              )}
-            </span>
+            <Avatar className="merak-comment-avatar" aria-hidden="true">
+              {currentUserImage ? <AvatarImage src={currentUserImage} alt="" /> : null}
+              <AvatarFallback>
+                {getAuthorInitial(currentUserName, currentUserEmail)}
+              </AvatarFallback>
+            </Avatar>
           ) : null}
           <textarea
             ref={replyInputRef}
@@ -684,13 +677,10 @@ function CommentComposerCard({
       onClick={(event) => event.stopPropagation()}
     >
       <div className="merak-comment-composer-row">
-        <span className="merak-comment-avatar" aria-hidden="true">
-          {authorImage ? (
-            <img src={authorImage} alt="" className="merak-comment-avatar-img" />
-          ) : (
-            getAuthorInitial(authorName, authorEmail)
-          )}
-        </span>
+        <Avatar className="merak-comment-avatar" aria-hidden="true">
+          {authorImage ? <AvatarImage src={authorImage} alt="" /> : null}
+          <AvatarFallback>{getAuthorInitial(authorName, authorEmail)}</AvatarFallback>
+        </Avatar>
         <textarea
           ref={textareaRef}
           className="merak-comment-textarea"

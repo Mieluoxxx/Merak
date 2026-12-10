@@ -1,0 +1,131 @@
+/* Smooth collaborative editor reveal & delayed skeleton (avoids raw Markdown flash on switch). */
+.merak-editor-body[data-ready="false"] {
+  display: none;
+  opacity: 0;
+  translate: 0 4px;
+}
+
+.merak-editor-body[data-ready="true"] {
+  display: block;
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    translate 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .merak-editor-body[data-ready="true"] {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .merak-editor-body[data-ready="false"],
+  .merak-editor-body[data-ready="true"] {
+    translate: none;
+    transition-duration: 100ms;
+  }
+
+  @starting-style {
+    .merak-editor-body[data-ready="true"] {
+      translate: none;
+    }
+  }
+}
+
+.merak-doc-skeleton {
+  max-width: 780px;
+  margin-inline: auto;
+  padding: 16px 54px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  opacity: 0;
+  animation: merak-skeleton-enter 180ms ease-out 120ms both;
+  user-select: none;
+}
+
+[data-merak-editor="markdown"][data-merak-doc-full="true"] .merak-doc-skeleton {
+  max-width: min(1180px, 100%);
+}
+
+.merak-doc-skeleton--page {
+  width: 100%;
+  padding-top: 48px;
+}
+
+.merak-doc-skeleton-title {
+  height: 32px;
+  width: 42%;
+  max-width: 320px;
+  margin-bottom: 14px;
+  border-radius: 6px;
+  background: light-dark(rgba(55, 53, 47, 0.085), rgba(255, 255, 255, 0.08));
+}
+
+.merak-doc-skeleton-line {
+  height: 14px;
+  border-radius: 5px;
+  background: light-dark(rgba(55, 53, 47, 0.065), rgba(255, 255, 255, 0.06));
+}
+
+.merak-doc-skeleton-gap {
+  height: 8px;
+}
+
+.merak-doc-skeleton-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: light-dark(rgba(55, 53, 47, 0.5), rgba(240, 239, 237, 0.48));
+  opacity: 0;
+  animation: merak-skeleton-enter 220ms ease-out 1200ms both;
+}
+
+.merak-doc-skeleton-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .merak-doc-skeleton-title,
+  .merak-doc-skeleton-line {
+    animation: merak-skeleton-pulse 1.8s ease-in-out infinite;
+  }
+
+  .merak-doc-skeleton-dot {
+    animation: merak-skeleton-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes merak-skeleton-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes merak-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@media (max-width: 639px) {
+  .merak-doc-skeleton {
+    padding-inline: 20px;
+  }
+}

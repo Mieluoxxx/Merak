@@ -410,6 +410,10 @@ export function createServerApp(options?: CreateAppOptions): {
       ) {
         return c.json({ error: "Not Found" }, 404);
       }
+      const ext = path.posix.extname(c.req.path).toLowerCase();
+      if (ext && ext !== ".html" && ext !== ".htm") {
+        return c.text("Not Found", 404);
+      }
       const acceptEncoding = (c.req.header("accept-encoding") ?? "").toLowerCase();
       if (acceptEncoding.includes("br")) {
         return new Response(new Uint8Array(indexHtmlBr), {

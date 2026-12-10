@@ -20,17 +20,16 @@ const FolderView = lazy(() =>
 function EditorFallback() {
   return (
     <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        height: "100%",
-        width: "100%",
-        opacity: 0.55,
-        fontSize: 13,
-      }}
+      className="merak-doc-skeleton merak-doc-skeleton--page"
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      aria-label="Loading editor"
     >
-      Loading editor...
+      <div className="merak-doc-skeleton-title" />
+      <div className="merak-doc-skeleton-line" style={{ width: "84%" }} />
+      <div className="merak-doc-skeleton-line" style={{ width: "92%" }} />
+      <div className="merak-doc-skeleton-line" style={{ width: "64%" }} />
     </div>
   );
 }
