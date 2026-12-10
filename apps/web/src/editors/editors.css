@@ -602,8 +602,7 @@
 
 [data-merak-editor="markdown"] [data-merak-drag-handle="true"]:focus-visible,
 [data-merak-editor="markdown"] [data-merak-add-block="true"]:focus-visible {
-  outline: 2px solid var(--ui-ring, #2783de);
-  outline-offset: 1px;
+  outline: none;
 }
 
 @keyframes merak-submenu-fade-in {
@@ -1578,8 +1577,7 @@
 }
 
 .merak-toc-link:focus-visible {
-  outline: 2px solid #2783de;
-  outline-offset: -2px;
+  outline: none;
 }
 
 [data-merak-editor="markdown"] [data-node-type="blockContainer"][id^="merak-toc-"]:focus {
@@ -1958,6 +1956,7 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
+  box-shadow: none;
   color: #7d7a75;
   display: inline-flex;
   align-items: center;
@@ -2541,20 +2540,33 @@
   text-align: right;
 }
 
+.merak-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.merak-image-lightbox-backdrop {
+  background-color: rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(4px);
+}
+
 .merak-image-lightbox {
   border: 0;
   padding: 0;
-  margin: auto;
+  width: auto;
   background: transparent;
-  max-width: min(92vw, 1280px);
-  max-height: 92vh;
+  box-shadow: none;
+  max-width: min(92dvw, 1280px);
+  max-height: 92dvh;
   overflow: visible;
   outline: none;
-}
-
-.merak-image-lightbox::backdrop {
-  background-color: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(4px);
 }
 
 .merak-image-lightbox-panel {

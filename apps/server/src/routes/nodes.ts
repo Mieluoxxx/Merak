@@ -8,6 +8,7 @@ import {
   updateCommentMessageInputSchema,
   updateCommentThreadInputSchema,
   updateNodeInputSchema,
+  updateNodeRevisionInputSchema,
 } from "@merak/shared";
 import type { Hono } from "hono";
 import { getAuthContext } from "../auth/middleware.js";
@@ -86,13 +87,28 @@ export function mountNodeRoutes(
     const ctx = getAuthContext(c);
     const nodeId = c.req.param("nodeId");
     const rawLimit = c.req.query("limit");
+    const rawBeforeVersion = c.req.query("beforeVersion");
+    const pinnedOnly = c.req.query("pinnedOnly") === "true";
     const limit = rawLimit ? Number(rawLimit) : undefined;
-    const revisions = await services.nodes.listRevisions(
-      ctx,
-      nodeId,
-      Number.isFinite(limit) ? limit : undefined,
-    );
+    const beforeVersion = rawBeforeVersion ? Number(rawBeforeVersion) : undefined;
+    const revisions = await services.nodes.listRevisions(ctx, nodeId, {
+      limit: Number.isFinite(limit) ? limit : undefined,
+      beforeVersion: Number.isFinite(beforeVersion) ? beforeVersion : undefined,
+      pinnedOnly,
+    });
+    const last = revisions[revisions.length - 1];
+    if (last) {
+      c.header("X-Next-Before-Version", String(last.version));
+    }
     return c.json(revisions);
+  });
+
+  // Register /revisions/stats BEFORE /revisions/:revisionKey so "stats" is not matched as a revisionKey.
+  app.get(`${API_ROUTES.nodes}/:nodeId/revisions/stats`, async (c) => {
+    const ctx = getAuthContext(c);
+    const nodeId = c.req.param("nodeId");
+    const stats = await services.nodes.getRevisionStats(ctx, nodeId);
+    return c.json(stats);
   });
 
   app.get(`${API_ROUTES.nodes}/:nodeId/revisions/:revisionKey`, async (c) => {
@@ -105,6 +121,16 @@ export function mountNodeRoutes(
       throw new NotFoundError("Revision not found");
     }
     return c.json(revision);
+  });
+
+  app.patch(`${API_ROUTES.nodes}/:nodeId/revisions/:revisionKey`, async (c) => {
+    const ctx = getAuthContext(c);
+    const nodeId = c.req.param("nodeId");
+    const rawKey = c.req.param("revisionKey");
+    const key = /^\d+$/.test(rawKey) ? Number(rawKey) : rawKey;
+    const input = await parseJsonBody(c, updateNodeRevisionInputSchema);
+    const updated = await services.nodes.updateRevision(ctx, nodeId, key, input);
+    return c.json(updated);
   });
 
   app.post(`${API_ROUTES.nodes}/:nodeId/revisions/:revisionKey/restore`, async (c) => {

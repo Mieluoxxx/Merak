@@ -12,6 +12,9 @@ import {
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogTitle,
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
   Badge,
   Button,
   Dialog,
@@ -262,11 +265,6 @@ const styles = stylex.create({
     fontWeight: 600,
     flexShrink: 0,
     overflow: "hidden",
-  },
-  avatarImg: {
-    width: "100%",
-    height: "100%",
-    objectFit: "cover",
   },
   memberText: {
     display: "flex",
@@ -673,17 +671,10 @@ export function SpaceShareDialog({
                     return (
                       <div key={member.userId} {...stylex.props(styles.memberRow)}>
                         <div {...stylex.props(styles.memberInfo)}>
-                          <span {...stylex.props(styles.avatar)}>
-                            {member.image ? (
-                              <img
-                                src={member.image}
-                                alt=""
-                                {...stylex.props(styles.avatarImg)}
-                              />
-                            ) : (
-                              initials
-                            )}
-                          </span>
+                          <Avatar {...stylex.props(styles.avatar)}>
+                            {member.image ? <AvatarImage src={member.image} alt="" /> : null}
+                            <AvatarFallback>{initials}</AvatarFallback>
+                          </Avatar>
                           <div {...stylex.props(styles.memberText)}>
                             <div {...stylex.props(styles.memberNameRow)}>
                               <span {...stylex.props(styles.memberName)}>{member.name}</span>

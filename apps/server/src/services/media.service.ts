@@ -3,9 +3,12 @@ import {
   API_ROUTES,
   extractMediaIdsFromContent,
   type MediaDto,
+  type MediaOrphanCleanupResultDto,
   type MediaWithRefsDto,
+  type PaginatedMediaResponseDto,
+  type SpaceMemberRole,
 } from "@merak/shared";
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, notExists, or, type SQL, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { MerakDb } from "../auth/index.js";
 import {
@@ -13,6 +16,7 @@ import {
   canAccessSpace,
   getSpaceMembership,
   getSpaceMemberUserIds,
+  hasMinSpaceRole,
   requireWritePermission,
 } from "../auth/middleware.js";
 import * as schema from "../db/schema.js";
@@ -25,11 +29,20 @@ import {
   createLocalMediaStorage,
   type MediaStorage,
 } from "../media/storage.js";
+import {
+  buildThumbnailEtag,
+  buildThumbnailStorageKey,
+  GALLERY_THUMB_WIDTH,
+  generateWebpThumbnail,
+  shouldGenerateThumbnail,
+} from "../media/thumbnails.js";
 import { BadRequestError, ForbiddenError, NotFoundError } from "./errors.js";
 import type {
   AuthContext,
   ConsumeUploadTicketResult,
   CreateUploadTicketInput,
+  ListMediaPageInput,
+  MediaReadPayload,
   MediaService,
   RealtimeBroadcaster,
   UploadMediaInput,
@@ -98,6 +111,14 @@ export function buildMediaMarkdown(
 const DEFAULT_TICKET_MAX_BYTES = 10 * 1024 * 1024;
 const TICKET_TTL_MS = 5 * 60 * 1000;
 const UPLOAD_TICKET_PREFIX = "tkt_";
+const DEFAULT_MEDIA_PAGE_SIZE = 24;
+const MAX_MEDIA_PAGE_SIZE = 100;
+const ORPHAN_DELETE_BATCH_SIZE = 200;
+
+type ThumbnailBuildOutcome =
+  | { status: "missing" }
+  | { status: "thumb"; data: Buffer }
+  | { status: "fallback"; data: Buffer };
 
 interface PendingUploadTicket {
   jti: string;
@@ -171,6 +192,14 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
     (deps.mediaDir ? createLocalMediaStorage(deps.mediaDir) : createConfiguredMediaStorage());
 
   const consumedTicketIds = new Map<string, number>();
+  const inFlightThumbs = new Map<string, Promise<ThumbnailBuildOutcome>>();
+
+  const orphanCondition = notExists(
+    db
+      .select({ one: sql`1` })
+      .from(schema.mediaRefs)
+      .where(eq(schema.mediaRefs.mediaId, schema.media.id)),
+  );
 
   function pruneExpiredConsumedTickets(nowMs = Date.now()): void {
     for (const [jti, expiresAtMs] of consumedTicketIds.entries()) {
@@ -188,6 +217,108 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
     return memberships
       .map((m) => m.spaceId)
       .filter((spaceId) => canAccessSpace(ctx, spaceId));
+  }
+
+  async function listWritableSpaceIds(ctx: AuthContext): Promise<string[]> {
+    const memberships = await db
+      .select({
+        spaceId: schema.spaceMembers.spaceId,
+        role: schema.spaceMembers.role,
+      })
+      .from(schema.spaceMembers)
+      .where(eq(schema.spaceMembers.userId, ctx.userId));
+    return memberships
+      .filter(
+        (m) =>
+          hasMinSpaceRole(m.role as SpaceMemberRole, "editor") &&
+          canAccessSpace(ctx, m.spaceId),
+      )
+      .map((m) => m.spaceId);
+  }
+
+  async function buildReadScopeCondition(
+    ctx: AuthContext,
+    spaceId?: string | null,
+  ): Promise<SQL> {
+    if (spaceId) {
+      await assertSpaceRole(db, ctx, spaceId, "viewer");
+      return eq(schema.media.spaceId, spaceId);
+    }
+
+    const accessibleSpaceIds = await listAccessibleSpaceIds(ctx);
+    const personalFilter = and(
+      isNull(schema.media.spaceId),
+      eq(schema.media.createdBy, ctx.userId),
+    )!;
+    return accessibleSpaceIds.length > 0
+      ? or(inArray(schema.media.spaceId, accessibleSpaceIds), personalFilter)!
+      : personalFilter;
+  }
+
+  async function buildWritableScopeCondition(
+    ctx: AuthContext,
+    spaceId?: string | null,
+  ): Promise<SQL> {
+    if (spaceId) {
+      await assertSpaceRole(db, ctx, spaceId, "editor");
+      return eq(schema.media.spaceId, spaceId);
+    }
+
+    requireWritePermission(ctx);
+    const writableSpaceIds = await listWritableSpaceIds(ctx);
+    const personalFilter = and(
+      isNull(schema.media.spaceId),
+      eq(schema.media.createdBy, ctx.userId),
+    )!;
+    return writableSpaceIds.length > 0
+      ? or(inArray(schema.media.spaceId, writableSpaceIds), personalFilter)!
+      : personalFilter;
+  }
+
+  async function countMedia(whereClause: SQL): Promise<number> {
+    const rows = await db
+      .select({ total: sql<number>`count(*)` })
+      .from(schema.media)
+      .where(whereClause);
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  async function getAccessibleMediaRow(
+    ctx: AuthContext,
+    mediaId: string,
+  ): Promise<MediaRow | null> {
+    const rows = await db
+      .select()
+      .from(schema.media)
+      .where(eq(schema.media.id, mediaId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+
+    if (row.spaceId) {
+      const role = await getSpaceMembership(db, ctx.userId, row.spaceId);
+      if (!role) return null;
+      if (!canAccessSpace(ctx, row.spaceId)) {
+        throw new ForbiddenError("Token does not have access to this space");
+      }
+    } else if (row.createdBy !== ctx.userId) {
+      return null;
+    }
+
+    return row;
+  }
+
+  async function deleteStorageIfUnreferenced(storageKey: string): Promise<void> {
+    const remaining = await db
+      .select({ id: schema.media.id })
+      .from(schema.media)
+      .where(eq(schema.media.storageKey, storageKey))
+      .limit(1);
+
+    if (remaining.length === 0) {
+      await storage.delete(storageKey);
+      await storage.delete(buildThumbnailStorageKey(storageKey)).catch(() => {});
+    }
   }
 
   async function hydrateWithRefs(rows: MediaRow[]): Promise<MediaWithRefsDto[]> {
@@ -386,63 +517,98 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
       ctx: AuthContext,
       spaceId?: string | null,
     ): Promise<MediaWithRefsDto[]> {
-      if (spaceId) {
-        await assertSpaceRole(db, ctx, spaceId, "viewer");
-        const rows = await db
-          .select()
-          .from(schema.media)
-          .where(eq(schema.media.spaceId, spaceId))
-          .orderBy(desc(schema.media.createdAt));
-        return hydrateWithRefs(rows);
-      }
-
-      const accessibleSpaceIds = await listAccessibleSpaceIds(ctx);
-      const personalFilter = and(
-        isNull(schema.media.spaceId),
-        eq(schema.media.createdBy, ctx.userId),
-      );
-      const condition =
-        accessibleSpaceIds.length > 0
-          ? or(inArray(schema.media.spaceId, accessibleSpaceIds), personalFilter)
-          : personalFilter;
-
+      const scopeCondition = await buildReadScopeCondition(ctx, spaceId);
       const rows = await db
         .select()
         .from(schema.media)
-        .where(condition)
-        .orderBy(desc(schema.media.createdAt));
-
+        .where(scopeCondition)
+        .orderBy(desc(schema.media.createdAt), desc(schema.media.id));
       return hydrateWithRefs(rows);
     },
 
-    async listOrphans(ctx: AuthContext): Promise<MediaWithRefsDto[]> {
-      const all = await this.listMedia(ctx);
-      return all.filter((item) => item.refCount === 0);
+    async listMediaPage(
+      ctx: AuthContext,
+      input?: ListMediaPageInput,
+    ): Promise<PaginatedMediaResponseDto> {
+      const rawPage = input?.page ?? 1;
+      const rawPageSize = input?.pageSize ?? DEFAULT_MEDIA_PAGE_SIZE;
+      const requestedPage = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+      const pageSize = Number.isFinite(rawPageSize)
+        ? Math.min(Math.max(1, Math.trunc(rawPageSize)), MAX_MEDIA_PAGE_SIZE)
+        : DEFAULT_MEDIA_PAGE_SIZE;
+      const orphansOnly = Boolean(input?.orphansOnly);
+
+      const scopeCondition = await buildReadScopeCondition(ctx, input?.spaceId);
+      const orphanScopeCondition = and(scopeCondition, orphanCondition)!;
+      const listCondition = orphansOnly ? orphanScopeCondition : scopeCondition;
+
+      let total: number;
+      let orphanCount: number;
+      if (orphansOnly) {
+        total = await countMedia(orphanScopeCondition);
+        orphanCount = total;
+      } else {
+        [total, orphanCount] = await Promise.all([
+          countMedia(scopeCondition),
+          countMedia(orphanScopeCondition),
+        ]);
+      }
+
+      const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+      const page = totalPages === 0 ? 1 : Math.min(requestedPage, totalPages);
+
+      const rows =
+        total === 0
+          ? []
+          : await db
+              .select()
+              .from(schema.media)
+              .where(listCondition)
+              .orderBy(desc(schema.media.createdAt), desc(schema.media.id))
+              .limit(pageSize)
+              .offset((page - 1) * pageSize);
+
+      const items: MediaWithRefsDto[] = orphansOnly
+        ? rows.map((row) => ({
+            ...toMediaDto(row),
+            refNodeIds: [],
+            refCount: 0,
+          }))
+        : await hydrateWithRefs(rows);
+
+      return {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages,
+        orphanCount,
+      };
+    },
+
+    async listOrphans(
+      ctx: AuthContext,
+      spaceId?: string | null,
+    ): Promise<MediaWithRefsDto[]> {
+      const scopeCondition = await buildReadScopeCondition(ctx, spaceId);
+      const rows = await db
+        .select()
+        .from(schema.media)
+        .where(and(scopeCondition, orphanCondition))
+        .orderBy(desc(schema.media.createdAt), desc(schema.media.id));
+      return rows.map((row) => ({
+        ...toMediaDto(row),
+        refNodeIds: [],
+        refCount: 0,
+      }));
     },
 
     async getMediaMeta(
       ctx: AuthContext,
       mediaId: string,
     ): Promise<MediaDto | null> {
-      const rows = await db
-        .select()
-        .from(schema.media)
-        .where(eq(schema.media.id, mediaId))
-        .limit(1);
-      const row = rows[0];
-      if (!row) return null;
-
-      if (row.spaceId) {
-        const role = await getSpaceMembership(db, ctx.userId, row.spaceId);
-        if (!role) return null;
-        if (!canAccessSpace(ctx, row.spaceId)) {
-          throw new ForbiddenError("Token does not have access to this space");
-        }
-      } else if (row.createdBy !== ctx.userId) {
-        return null;
-      }
-
-      return toMediaDto(row);
+      const row = await getAccessibleMediaRow(ctx, mediaId);
+      return row ? toMediaDto(row) : null;
     },
 
     async findExistingMediaIds(
@@ -475,21 +641,93 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
       ctx: AuthContext,
       mediaId: string,
     ): Promise<{ meta: MediaDto; data: Buffer } | null> {
-      const meta = await this.getMediaMeta(ctx, mediaId);
-      if (!meta) return null;
+      const row = await getAccessibleMediaRow(ctx, mediaId);
+      if (!row) return null;
 
-      const rows = await db
-        .select({ storageKey: schema.media.storageKey })
-        .from(schema.media)
-        .where(eq(schema.media.id, mediaId))
-        .limit(1);
-      const storageKey = rows[0]?.storageKey;
-      if (!storageKey) return null;
-
-      const data = await storage.read(storageKey);
+      const data = await storage.read(row.storageKey);
       if (!data) return null;
 
-      return { meta, data };
+      return { meta: toMediaDto(row), data };
+    },
+
+    async readMediaThumbnail(
+      ctx: AuthContext,
+      mediaId: string,
+      width = GALLERY_THUMB_WIDTH,
+    ): Promise<MediaReadPayload | null> {
+      const row = await getAccessibleMediaRow(ctx, mediaId);
+      if (!row) return null;
+
+      const meta = toMediaDto(row);
+      const originalEtag = `"${meta.sha256}"`;
+      if (!shouldGenerateThumbnail(meta)) {
+        const data = await storage.read(row.storageKey);
+        if (!data) return null;
+        return {
+          meta,
+          data,
+          contentType: meta.mimeType,
+          etag: originalEtag,
+          isThumbnail: false,
+        };
+      }
+
+      const thumbWidth = Math.max(64, Math.min(Math.trunc(width), 1600));
+      const thumbKey = buildThumbnailStorageKey(row.storageKey, thumbWidth);
+      const thumbEtag = buildThumbnailEtag(meta.sha256, thumbWidth);
+
+      const cached = await storage.read(thumbKey);
+      if (cached) {
+        return {
+          meta,
+          data: cached,
+          contentType: "image/webp",
+          etag: thumbEtag,
+          isThumbnail: true,
+        };
+      }
+
+      let pending = inFlightThumbs.get(thumbKey);
+      if (!pending) {
+        pending = (async (): Promise<ThumbnailBuildOutcome> => {
+          const original = await storage.read(row.storageKey);
+          if (!original) {
+            return { status: "missing" };
+          }
+          const thumbData = await generateWebpThumbnail(original, thumbWidth);
+          if (!thumbData) {
+            return { status: "fallback", data: original };
+          }
+          await storage
+            .write(thumbKey, thumbData, { contentType: "image/webp" })
+            .catch(() => {});
+          return { status: "thumb", data: thumbData };
+        })().finally(() => {
+          inFlightThumbs.delete(thumbKey);
+        });
+        inFlightThumbs.set(thumbKey, pending);
+      }
+
+      const outcome = await pending;
+      if (outcome.status === "missing") {
+        return null;
+      }
+      if (outcome.status === "thumb") {
+        return {
+          meta,
+          data: outcome.data,
+          contentType: "image/webp",
+          etag: thumbEtag,
+          isThumbnail: true,
+        };
+      }
+      return {
+        meta,
+        data: outcome.data,
+        contentType: meta.mimeType,
+        etag: originalEtag,
+        isThumbnail: false,
+      };
     },
 
     async deleteMedia(ctx: AuthContext, mediaId: string): Promise<void> {
@@ -516,16 +754,7 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
       }
 
       await db.delete(schema.media).where(eq(schema.media.id, mediaId));
-
-      const remaining = await db
-        .select({ id: schema.media.id })
-        .from(schema.media)
-        .where(eq(schema.media.storageKey, row.storageKey))
-        .limit(1);
-
-      if (remaining.length === 0) {
-        await storage.delete(row.storageKey);
-      }
+      await deleteStorageIfUnreferenced(row.storageKey);
 
       realtime.publish(
         {
@@ -538,6 +767,77 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         },
         { targetUserIds },
       );
+    },
+
+    async deleteOrphans(
+      ctx: AuthContext,
+      spaceId?: string | null,
+    ): Promise<MediaOrphanCleanupResultDto> {
+      const writableCondition = await buildWritableScopeCondition(ctx, spaceId);
+      const candidates = await db
+        .select({
+          id: schema.media.id,
+          spaceId: schema.media.spaceId,
+          storageKey: schema.media.storageKey,
+        })
+        .from(schema.media)
+        .where(and(writableCondition, orphanCondition));
+
+      if (candidates.length === 0) {
+        return { deletedCount: 0 };
+      }
+
+      const deleted: Array<{ id: string; spaceId: string | null; storageKey: string }> = [];
+      for (let i = 0; i < candidates.length; i += ORPHAN_DELETE_BATCH_SIZE) {
+        const batchIds = candidates.slice(i, i + ORPHAN_DELETE_BATCH_SIZE).map((r) => r.id);
+        const removedRows = await db
+          .delete(schema.media)
+          .where(and(inArray(schema.media.id, batchIds), orphanCondition))
+          .returning({
+            id: schema.media.id,
+            spaceId: schema.media.spaceId,
+            storageKey: schema.media.storageKey,
+          });
+        deleted.push(...removedRows);
+      }
+
+      if (deleted.length === 0) {
+        return { deletedCount: 0 };
+      }
+
+      const uniqueStorageKeys = [...new Set(deleted.map((r) => r.storageKey))];
+      for (const storageKey of uniqueStorageKeys) {
+        await deleteStorageIfUnreferenced(storageKey);
+      }
+
+      const memberIdsBySpace = new Map<string, string[]>();
+      for (const item of deleted) {
+        let targetUserIds: string[];
+        if (item.spaceId) {
+          const cached = memberIdsBySpace.get(item.spaceId);
+          if (cached) {
+            targetUserIds = cached;
+          } else {
+            targetUserIds = await getSpaceMemberUserIds(db, item.spaceId);
+            memberIdsBySpace.set(item.spaceId, targetUserIds);
+          }
+        } else {
+          targetUserIds = [ctx.userId];
+        }
+        realtime.publish(
+          {
+            type: "media.deleted",
+            spaceId: item.spaceId,
+            mediaId: item.id,
+            actorId: ctx.userId,
+            actorType: ctx.actorType,
+            actorLabel: ctx.tokenName,
+          },
+          { targetUserIds },
+        );
+      }
+
+      return { deletedCount: deleted.length };
     },
 
     async syncRefsForNode(nodeId: string, content: string): Promise<void> {

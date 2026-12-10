@@ -1,0 +1,5 @@
+/* Defer offscreen layout and paint for below-the-fold gallery cards while preserving intrinsic height. */
+[data-merak-gallery-grid="true"] > :nth-child(n + 7) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 308px;
+}

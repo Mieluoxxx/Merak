@@ -29,6 +29,8 @@ export const MERAK_ARTIFACT_CSS = `:root {
   --ui-muted: var(--mk-bg-subtle);
   --ui-muted-foreground: var(--mk-text-muted);
   --ui-border: var(--mk-border);
+  --ui-ring: transparent;
+  --ui-ring-border: var(--mk-border);
   --ui-radius: 6px;
 }
 
@@ -48,6 +50,11 @@ export const MERAK_ARTIFACT_CSS = `:root {
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+*:focus,
+*:focus-visible {
+  outline: none !important;
 }
 
 html,

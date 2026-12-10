@@ -76,7 +76,8 @@
   border-radius: 999px;
   border-width: 2px;
   border-style: solid;
-  background-color: var(--merak-peer-color, #2563eb);
+  background: var(--merak-peer-color, #2563eb);
+  box-shadow: none;
   color: #ffffff;
   font-size: 10px;
   font-weight: 700;
@@ -85,18 +86,28 @@
   transition: transform 0.14s ease;
 }
 
+.merak-presence-avatar-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
 .merak-presence-avatar:last-child {
   margin-left: 0;
 }
 
 .merak-presence-avatar:hover {
   z-index: 4;
+  background: var(--merak-peer-color, #2563eb);
   transform: translateY(-1px) scale(1.06);
 }
 
 .merak-presence-avatar:focus-visible {
-  outline: 2px solid var(--merak-peer-color, #2563eb);
-  outline-offset: 2px;
+  outline: none;
   z-index: 5;
 }
 
@@ -122,6 +133,9 @@
   padding: 0 5px;
   border-radius: 999px;
   border: 1px solid currentColor;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
   font-size: 10px;
   font-weight: 600;
   opacity: 0.78;

@@ -1,4 +1,5 @@
 import {
+  computeTextDiff,
   extractCanvasOutline,
   extractExcalidrawOutline,
   extractMarkdownOutline,
@@ -89,39 +90,6 @@ function extractHtmlOutline(html: string): {
     title: titleMatch?.[1]?.trim() ?? null,
     elementIds: elementIds.slice(0, 80),
   };
-}
-
-function computeLineDiff(beforeText: string, afterText: string): string {
-  const a = beforeText.replace(/\r\n/g, "\n").split("\n");
-  const b = afterText.replace(/\r\n/g, "\n").split("\n");
-  const maxLines = 400;
-  if (a.length > maxLines || b.length > maxLines) {
-    return `Content too large for inline line diff (${a.length} -> ${b.length} lines). Use read_node(mode: "slice") or node_revisions(action: "get").`;
-  }
-
-  let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
-    prefix++;
-  }
-  let suffix = 0;
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  const removed = a.slice(prefix, a.length - suffix);
-  const added = b.slice(prefix, b.length - suffix);
-  if (removed.length === 0 && added.length === 0) {
-    return "(no content differences)";
-  }
-
-  const out: string[] = [`@@ line ${prefix + 1} @@`];
-  for (const line of removed) out.push(`- ${line}`);
-  for (const line of added) out.push(`+ ${line}`);
-  return out.join("\n");
 }
 
 function replaceDirectiveRefs(
@@ -751,17 +719,44 @@ export function registerNodeTools(
   server.registerTool(
     "node_revisions",
     {
-      title: "Inspect or Restore Node Revisions",
+      title: "Inspect, Pin, Diff, or Restore Node Revisions",
       description: writeAllowed
-        ? "List revision snapshots, inspect or diff a prior version against current content, or restore a previous revision."
-        : "List revision snapshots and inspect or diff a prior version against current content (read-only).",
+        ? "List revision snapshots (with optional beforeVersion cursor or pinnedOnly filter), inspect or Patience-diff any prior version against current or another version, pin/bookmark milestones, or restore a previous revision."
+        : "List revision snapshots and inspect or Patience-diff a prior version against current or another version (read-only).",
       inputSchema: {
         action: writeAllowed
-          ? z.enum(["list", "get", "diff", "restore"])
+          ? z.enum(["list", "get", "diff", "pin", "restore"])
           : z.enum(["list", "get", "diff"]),
         nodeId: z.string().min(1).describe("Target node ID."),
         revisionId: z.string().min(1).optional().describe("Specific revision ID (rev_...)."),
         version: z.number().int().positive().optional().describe("Specific version number."),
+        compareToVersion: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Optional target version number for action='diff' (defaults to current node content)."),
+        beforeVersion: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Optional keyset cursor for action='list' (return versions strictly older than this)."),
+        pinnedOnly: z
+          .boolean()
+          .optional()
+          .describe("When true for action='list', return only pinned/bookmarked revisions."),
+        isPinned: z
+          .boolean()
+          .optional()
+          .describe("Whether to pin/bookmark the revision when action='pin' (defaults to true)."),
+        pinLabel: z
+          .string()
+          .trim()
+          .max(120)
+          .nullable()
+          .optional()
+          .describe("Optional milestone label for action='pin'."),
         limit: z.number().int().min(1).max(50).optional().describe("Maximum revisions to list."),
       },
       outputSchema: nodeRevisionsOutputSchema,
@@ -770,7 +765,18 @@ export function registerNodeTools(
         destructiveHint: false,
       },
     },
-    async ({ action, nodeId, revisionId, version, limit }) =>
+    async ({
+      action,
+      nodeId,
+      revisionId,
+      version,
+      compareToVersion,
+      beforeVersion,
+      pinnedOnly,
+      isPinned,
+      pinLabel,
+      limit,
+    }) =>
       runTool(async () => {
         const node = await services.nodes.getNode(ctx, nodeId);
         if (!node) {
@@ -779,7 +785,11 @@ export function registerNodeTools(
         assertSpaceAccess(ctx, node.spaceId, "node_revisions");
 
         if (action === "list") {
-          const revisions = await services.nodes.listRevisions(ctx, nodeId, limit ?? 20);
+          const revisions = await services.nodes.listRevisions(ctx, nodeId, {
+            limit: limit ?? 20,
+            beforeVersion,
+            pinnedOnly,
+          });
           const payload = { action: "list", nodeId, currentVersion: node.version, revisions };
           return new ToolReceipt(payload);
         }
@@ -792,6 +802,21 @@ export function registerNodeTools(
         }
 
         const actionName: string = action;
+        if (actionName === "pin") {
+          if (!writeAllowed) {
+            throw new McpScopeError('Pinning a revision requires "write" permission.');
+          }
+          const updated = await services.nodes.updateRevision(ctx, nodeId, key, {
+            isPinned: isPinned ?? true,
+            pinLabel,
+          });
+          return new ToolReceipt({
+            action: "pinned",
+            nodeId,
+            revision: updated,
+          });
+        }
+
         if (actionName === "restore") {
           if (!writeAllowed) {
             throw new McpScopeError('Restoring a revision requires "write" permission.');
@@ -811,13 +836,28 @@ export function registerNodeTools(
         }
 
         if (actionName === "diff") {
-          const diff = computeLineDiff(rev.content, node.content);
+          let targetContent = node.content;
+          let targetVersion = node.version;
+          if (compareToVersion !== undefined && compareToVersion !== node.version) {
+            const targetRev = await services.nodes.getRevision(ctx, nodeId, compareToVersion);
+            if (!targetRev) {
+              throw new McpNotFoundError(
+                `Target revision v${compareToVersion} not found for node "${nodeId}".`,
+              );
+            }
+            targetContent = targetRev.content;
+            targetVersion = targetRev.version;
+          }
+          const result = computeTextDiff(rev.content, targetContent);
           const payload = {
             action: "diff",
             nodeId,
             fromVersion: rev.version,
-            toVersion: node.version,
-            diff,
+            toVersion: targetVersion,
+            additions: result.additions,
+            deletions: result.deletions,
+            coarse: result.coarse,
+            diff: result.unified,
           };
           return new ToolReceipt(payload);
         }

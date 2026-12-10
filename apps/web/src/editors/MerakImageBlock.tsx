@@ -6,6 +6,13 @@ import {
   useBlockNoteEditor,
   useExtension,
 } from "@blocknote/react";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+} from "@merak/ui";
 import { resolveApiUrl } from "../lib/runtime-config.js";
 import {
   AlignCenter,
@@ -111,79 +118,44 @@ function MerakImageLightbox({
   onClose,
   onDownload,
 }: ImageLightboxProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open) {
-      if (!dialog.open) {
-        dialog.showModal();
-      }
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  // Mandatory Safari/legacy fallback when `closedBy` is not supported natively.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog || ("closedBy" in HTMLDialogElement.prototype)) return;
-
-    const handleClick = (event: MouseEvent) => {
-      if (event.target !== dialog) return;
-      const rect = dialog.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (!inside) {
-        dialog.close();
-      }
-    };
-
-    dialog.addEventListener("click", handleClick);
-    return () => dialog.removeEventListener("click", handleClick);
-  }, []);
-
-  if (!open) return null;
-
   return (
-    <dialog
-      ref={dialogRef}
-      {...({ closedby: "any" } as Record<string, unknown>)}
-      aria-label={caption || alt || filename || "Image preview"}
-      className="merak-image-lightbox"
-      onClose={onClose}
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
     >
-      <div className="merak-image-lightbox-panel">
-        <div className="merak-image-lightbox-actions">
-          <button
-            type="button"
-            className="merak-image-lightbox-btn"
-            aria-label="Download image"
-            title="Download"
-            onClick={onDownload}
-          >
-            <Download size={16} />
-          </button>
-          <button
-            type="button"
-            className="merak-image-lightbox-btn"
-            aria-label="Close preview"
-            title="Close (Esc)"
-            onClick={() => dialogRef.current?.close()}
-          >
-            <X size={16} />
-          </button>
+      <DialogBackdrop className="merak-image-lightbox-backdrop" />
+      <DialogContent className="merak-image-lightbox">
+        <DialogTitle className="merak-sr-only">
+          {caption || alt || filename || "Image preview"}
+        </DialogTitle>
+        <div className="merak-image-lightbox-panel">
+          <div className="merak-image-lightbox-actions">
+            <button
+              type="button"
+              className="merak-image-lightbox-btn"
+              aria-label="Download image"
+              title="Download"
+              onClick={onDownload}
+            >
+              <Download size={16} aria-hidden="true" />
+            </button>
+            <DialogClose
+              className="merak-image-lightbox-btn"
+              aria-label="Close preview"
+              title="Close (Esc)"
+            >
+              <X size={16} aria-hidden="true" />
+            </DialogClose>
+          </div>
+
+          <img src={url} alt={alt} className="merak-image-lightbox-img" />
+
+          {caption ? <p className="merak-image-lightbox-caption">{caption}</p> : null}
         </div>
-
-        <img src={url} alt={alt} className="merak-image-lightbox-img" />
-
-        {caption ? <p className="merak-image-lightbox-caption">{caption}</p> : null}
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   );
 }
 

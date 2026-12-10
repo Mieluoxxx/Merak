@@ -12,4 +12,5 @@ export * from "./schemas/media.js";
 export * from "./schemas/node.js";
 export * from "./schemas/space.js";
 export * from "./schemas/ws.js";
+export * from "./utils/diff.js";
 export * from "./utils/lexorank.js";

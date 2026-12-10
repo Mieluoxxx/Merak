@@ -82,9 +82,8 @@
     text-wrap: pretty;
   }
 
-  :where(a, button, input, select, textarea, summary, [tabindex]):not([data-slot]):focus-visible {
-    outline: 2px solid CanvasText;
-    outline-offset: 2px;
+  :where(*, *::before, *::after):is(:focus, :focus-visible) {
+    outline: none;
   }
 
   ::selection {
@@ -131,4 +130,31 @@
     user-select: text;
     -webkit-user-select: text;
   }
+}
+
+/* Disable focus outlines and focus rings globally. */
+*:focus,
+*:focus-visible,
+*:focus-visible::before,
+*:focus-visible::after,
+[data-focus-visible] {
+  outline: none !important;
+}
+
+.excalidraw {
+  --focus-highlight-color: transparent;
+}
+
+.excalidraw :is(
+    .ToolIcon_type_button,
+    .welcome-screen-menu-item,
+    .dropdown-menu-item,
+    button,
+    input,
+    .dropdown-select,
+    .color-picker-content--default,
+    .Checkbox-box
+  ):is(:focus, :focus-visible),
+.excalidraw .buttonList label:focus-within {
+  box-shadow: none !important;
 }

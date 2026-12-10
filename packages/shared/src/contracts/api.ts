@@ -26,6 +26,7 @@ export const API_ROUTES = {
   nodeMove: (nodeId: string) => `/api/nodes/${nodeId}/move`,
   nodeRestore: (nodeId: string) => `/api/nodes/${nodeId}/restore`,
   nodeRevisions: (nodeId: string) => `/api/nodes/${nodeId}/revisions`,
+  nodeRevisionStats: (nodeId: string) => `/api/nodes/${nodeId}/revisions/stats`,
   nodeRevisionById: (nodeId: string, revisionKey: string | number) =>
     `/api/nodes/${nodeId}/revisions/${revisionKey}`,
   nodeRevisionRestore: (nodeId: string, revisionKey: string | number) =>
@@ -39,6 +40,7 @@ export const API_ROUTES = {
     `/api/nodes/${nodeId}/comments/${threadId}/messages/${messageId}`,
   media: "/api/media",
   mediaById: (mediaId: string) => `/api/media/${mediaId}`,
+  mediaThumbById: (mediaId: string) => `/api/media/${mediaId}?thumb=1`,
   mediaOrphans: "/api/media/orphans",
   uploadTicket: (ticket: string) => `/api/upload-tickets/${ticket}`,
   search: "/api/search",

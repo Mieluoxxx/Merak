@@ -18,14 +18,17 @@ import type {
   McpTokenDto,
   McpToolGroup,
   MediaDto,
+  MediaOrphanCleanupResultDto,
   MediaWithRefsDto,
   MoveNodeInput,
   NodeDetailDto,
   NodeProperties,
   NodeRevisionDetailDto,
   NodeRevisionDto,
+  NodeRevisionStatsDto,
   NodeTreeItemDto,
   NodeType,
+  PaginatedMediaResponseDto,
   PatchDocInput,
   PublicAuthConfigDto,
   RedeemInviteCodeResult,
@@ -40,6 +43,7 @@ import type {
   UpdateCommentMessageInput,
   UpdateCommentThreadInput,
   UpdateNodeInput,
+  UpdateNodeRevisionInput,
   UpdateSpaceInput,
   UpdateSpaceMemberInput,
   UserSearchResultDto,
@@ -94,6 +98,12 @@ export interface ApplyTextEditsInput {
   summary?: string;
 }
 
+export interface ListRevisionsOptions {
+  limit?: number;
+  beforeVersion?: number;
+  pinnedOnly?: boolean;
+}
+
 export interface NodeService {
   getTree(ctx: AuthContext, spaceId: string): Promise<NodeTreeItemDto[]>;
   getNode(ctx: AuthContext, nodeId: string): Promise<NodeDetailDto | null>;
@@ -105,12 +115,23 @@ export interface NodeService {
   softDeleteNode(ctx: AuthContext, nodeId: string): Promise<void>;
   restoreNode(ctx: AuthContext, nodeId: string): Promise<NodeDetailDto>;
   listTrash(ctx: AuthContext, spaceId?: string): Promise<NodeDetailDto[]>;
-  listRevisions(ctx: AuthContext, nodeId: string, limit?: number): Promise<NodeRevisionDto[]>;
+  listRevisions(
+    ctx: AuthContext,
+    nodeId: string,
+    limitOrOpts?: number | ListRevisionsOptions,
+  ): Promise<NodeRevisionDto[]>;
   getRevision(
     ctx: AuthContext,
     nodeId: string,
     revisionIdOrVersion: string | number,
   ): Promise<NodeRevisionDetailDto | null>;
+  updateRevision(
+    ctx: AuthContext,
+    nodeId: string,
+    revisionIdOrVersion: string | number,
+    input: UpdateNodeRevisionInput,
+  ): Promise<NodeRevisionDto>;
+  getRevisionStats(ctx: AuthContext, nodeId: string): Promise<NodeRevisionStatsDto>;
   restoreRevision(
     ctx: AuthContext,
     nodeId: string,
@@ -148,6 +169,21 @@ export interface ConsumeUploadTicketResult extends MediaDto {
   ref?: string;
 }
 
+export interface ListMediaPageInput {
+  spaceId?: string | null;
+  orphansOnly?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface MediaReadPayload {
+  meta: MediaDto;
+  data: Buffer;
+  contentType: string;
+  etag: string;
+  isThumbnail: boolean;
+}
+
 export interface MediaService {
   uploadMedia(ctx: AuthContext, input: UploadMediaInput): Promise<MediaDto>;
   createUploadTicket(ctx: AuthContext, input: CreateUploadTicketInput): Promise<UploadTicketResult>;
@@ -156,11 +192,18 @@ export interface MediaService {
     payload: { data: Buffer; filename?: string; mimeType?: string },
   ): Promise<ConsumeUploadTicketResult>;
   listMedia(ctx: AuthContext, spaceId?: string | null): Promise<MediaWithRefsDto[]>;
-  listOrphans(ctx: AuthContext): Promise<MediaWithRefsDto[]>;
+  listMediaPage(ctx: AuthContext, input?: ListMediaPageInput): Promise<PaginatedMediaResponseDto>;
+  listOrphans(ctx: AuthContext, spaceId?: string | null): Promise<MediaWithRefsDto[]>;
   getMediaMeta(ctx: AuthContext, mediaId: string): Promise<MediaDto | null>;
   findExistingMediaIds(ctx: AuthContext, mediaIds: string[]): Promise<string[]>;
   readMediaStream(ctx: AuthContext, mediaId: string): Promise<{ meta: MediaDto; data: Buffer } | null>;
+  readMediaThumbnail(
+    ctx: AuthContext,
+    mediaId: string,
+    width?: number,
+  ): Promise<MediaReadPayload | null>;
   deleteMedia(ctx: AuthContext, mediaId: string): Promise<void>;
+  deleteOrphans(ctx: AuthContext, spaceId?: string | null): Promise<MediaOrphanCleanupResultDto>;
   syncRefsForNode(nodeId: string, content: string): Promise<void>;
 }
 
@@ -299,6 +342,20 @@ export interface RealtimeBroadcaster {
   pulseAgentPresence?(nodeId: string, spaceId: string, ctx: AuthContext): void;
 }
 
+export interface RevisionGcRunResult {
+  prunedRevisions: number;
+  promotedBlobs: number;
+  deletedBlobs: number;
+  reclaimedBytes: number;
+  skippedLocked: boolean;
+}
+
+export interface RevisionGcService {
+  runOnce(): Promise<RevisionGcRunResult>;
+  startScheduler(): void;
+  stopScheduler(): void;
+}
+
 export interface AppServices {
   admin: AdminService;
   backups: BackupService;
@@ -310,4 +367,5 @@ export interface AppServices {
   search: SearchService;
   mcpTokens: McpTokenService;
   realtime: RealtimeBroadcaster;
+  revisionGc: RevisionGcService;
 }

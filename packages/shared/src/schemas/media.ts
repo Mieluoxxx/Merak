@@ -21,6 +21,21 @@ export const mediaWithRefsDtoSchema = mediaDtoSchema.extend({
 });
 export type MediaWithRefsDto = z.infer<typeof mediaWithRefsDtoSchema>;
 
+export const paginatedMediaResponseSchema = z.object({
+  items: z.array(mediaWithRefsDtoSchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().positive(),
+  pageSize: z.number().int().positive(),
+  totalPages: z.number().int().nonnegative(),
+  orphanCount: z.number().int().nonnegative(),
+});
+export type PaginatedMediaResponseDto = z.infer<typeof paginatedMediaResponseSchema>;
+
+export const mediaOrphanCleanupResultSchema = z.object({
+  deletedCount: z.number().int().nonnegative(),
+});
+export type MediaOrphanCleanupResultDto = z.infer<typeof mediaOrphanCleanupResultSchema>;
+
 const MEDIA_URL_REGEX = /\/api\/media\/([A-Za-z0-9_-]+)/g;
 
 export function extractMediaIdsFromContent(content: string): string[] {

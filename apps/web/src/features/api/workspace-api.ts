@@ -15,12 +15,15 @@ import {
   type InviteCodeDto,
   type McpTokenDto,
   type MediaDto,
+  type MediaOrphanCleanupResultDto,
   type MediaWithRefsDto,
   type MoveNodeInput,
   type NodeDetailDto,
   type NodeRevisionDetailDto,
   type NodeRevisionDto,
+  type NodeRevisionStatsDto,
   type NodeTreeItemDto,
+  type PaginatedMediaResponseDto,
   type PublicAuthConfigDto,
   type RedeemInviteCodeResult,
   type RegistrationMode,
@@ -32,6 +35,7 @@ import {
   type UpdateCommentMessageInput,
   type UpdateCommentThreadInput,
   type UpdateNodeInput,
+  type UpdateNodeRevisionInput,
   type UpdateSpaceInput,
   type UpdateSpaceMemberInput,
   type UserSearchResultDto,
@@ -53,13 +57,27 @@ export const workspaceQueryKeys = {
   tree: (spaceId: string) => ["tree", spaceId] as const,
   node: (nodeId: string) => ["node", nodeId] as const,
   revisions: (nodeId: string) => ["revisions", nodeId] as const,
+  revisionsInfinite: (nodeId: string, pinnedOnly = false) =>
+    ["revisions", nodeId, pinnedOnly ? "pinned" : "all"] as const,
   revision: (nodeId: string, key: string | number) => ["revision", nodeId, String(key)] as const,
+  revisionStats: (nodeId: string) => ["revision-stats", nodeId] as const,
   comments: (nodeId: string) => ["comments", nodeId] as const,
-  media: (filter?: { spaceId?: string | null; orphansOnly?: boolean }) => {
+  media: (filter?: {
+    spaceId?: string | null;
+    orphansOnly?: boolean;
+    page?: number;
+    pageSize?: number;
+  }) => {
     if (!filter) return ["media"] as const;
-    if (filter.orphansOnly) return ["media", "orphans"] as const;
-    if (filter.spaceId) return ["media", "space", filter.spaceId] as const;
-    return ["media", "all"] as const;
+    const scope = filter.orphansOnly
+      ? (["orphans", filter.spaceId ?? "all"] as const)
+      : filter.spaceId
+        ? (["space", filter.spaceId] as const)
+        : (["all"] as const);
+    if (filter.page !== undefined || filter.pageSize !== undefined) {
+      return ["media", ...scope, "page", filter.page ?? 1, filter.pageSize ?? 24] as const;
+    }
+    return ["media", ...scope] as const;
   },
   search: (query: string, spaceId?: string) => ["search", query, spaceId ?? "*"] as const,
   mcpTokens: () => ["mcp-tokens"] as const,
@@ -80,6 +98,25 @@ export function buildMediaListUrl(opts?: { spaceId?: string | null; orphansOnly?
     return `${API_ROUTES.media}?${params.toString()}`;
   }
   return API_ROUTES.media;
+}
+
+export function buildMediaPageUrl(opts: {
+  spaceId?: string | null;
+  orphansOnly?: boolean;
+  page: number;
+  pageSize: number;
+}): string {
+  const params = new URLSearchParams({
+    page: String(opts.page),
+    pageSize: String(opts.pageSize),
+  });
+  if (opts.spaceId) {
+    params.set("spaceId", opts.spaceId);
+  }
+  if (opts.orphansOnly) {
+    params.set("orphansOnly", "1");
+  }
+  return `${API_ROUTES.media}?${params.toString()}`;
 }
 
 export function buildSearchUrl(query: string, opts?: { spaceId?: string; limit?: number }): string {
@@ -242,9 +279,20 @@ export async function deleteNode(nodeId: string): Promise<void> {
 // Node Revisions
 export async function fetchNodeRevisions(
   nodeId: string,
-  limit = 30,
+  limitOrOpts:
+    | number
+    | { limit?: number; beforeVersion?: number; pinnedOnly?: boolean } = 30,
 ): Promise<NodeRevisionDto[]> {
-  const params = new URLSearchParams({ limit: String(limit) });
+  const opts =
+    typeof limitOrOpts === "number" ? { limit: limitOrOpts } : limitOrOpts;
+  const params = new URLSearchParams();
+  params.set("limit", String(opts.limit ?? 30));
+  if (opts.beforeVersion !== undefined) {
+    params.set("beforeVersion", String(opts.beforeVersion));
+  }
+  if (opts.pinnedOnly) {
+    params.set("pinnedOnly", "true");
+  }
   return apiFetch<NodeRevisionDto[]>(`${API_ROUTES.nodeRevisions(nodeId)}?${params.toString()}`);
 }
 
@@ -253,6 +301,21 @@ export async function fetchNodeRevision(
   revisionKey: string | number,
 ): Promise<NodeRevisionDetailDto> {
   return apiFetch<NodeRevisionDetailDto>(API_ROUTES.nodeRevisionById(nodeId, revisionKey));
+}
+
+export async function updateNodeRevision(
+  nodeId: string,
+  revisionKey: string | number,
+  input: UpdateNodeRevisionInput,
+): Promise<NodeRevisionDto> {
+  return apiFetch<NodeRevisionDto>(API_ROUTES.nodeRevisionById(nodeId, revisionKey), {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function fetchNodeRevisionStats(nodeId: string): Promise<NodeRevisionStatsDto> {
+  return apiFetch<NodeRevisionStatsDto>(API_ROUTES.nodeRevisionStats(nodeId));
 }
 
 export async function restoreNodeRevision(
@@ -270,6 +333,28 @@ export async function fetchMediaList(opts?: {
   orphansOnly?: boolean;
 }): Promise<MediaWithRefsDto[]> {
   return apiFetch<MediaWithRefsDto[]>(buildMediaListUrl(opts));
+}
+
+export async function fetchMediaPage(opts: {
+  spaceId?: string | null;
+  orphansOnly?: boolean;
+  page: number;
+  pageSize: number;
+}): Promise<PaginatedMediaResponseDto> {
+  return apiFetch<PaginatedMediaResponseDto>(buildMediaPageUrl(opts));
+}
+
+export async function cleanupOrphanMedia(opts?: {
+  spaceId?: string | null;
+}): Promise<MediaOrphanCleanupResultDto> {
+  const params = new URLSearchParams();
+  if (opts?.spaceId) {
+    params.set("spaceId", opts.spaceId);
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<MediaOrphanCleanupResultDto>(`${API_ROUTES.mediaOrphans}${suffix}`, {
+    method: "DELETE",
+  });
 }
 
 export async function uploadMediaFile(

@@ -211,16 +211,26 @@ export const nodes = pgTable(
   ],
 );
 
-export const revisionBlobs = pgTable("revision_blobs", {
-  sha256: text("sha256").primaryKey(),
-  encoding: text("encoding", { enum: ["utf8", "gzip"] })
-    .notNull()
-    .default("utf8"),
-  rawBytes: integer("raw_bytes").notNull(),
-  storedBytes: integer("stored_bytes").notNull(),
-  data: bytea("data").notNull(),
-  createdAt: text("created_at").notNull().default(isoNowDefault),
-});
+export const revisionBlobs = pgTable(
+  "revision_blobs",
+  {
+    sha256: text("sha256").primaryKey(),
+    encoding: text("encoding", { enum: ["utf8", "gzip", "zstd", "zstd_delta"] })
+      .notNull()
+      .default("utf8"),
+    rawBytes: integer("raw_bytes").notNull(),
+    storedBytes: integer("stored_bytes").notNull(),
+    deltaBaseSha256: text("delta_base_sha256").references(
+      (): AnyPgColumn => revisionBlobs.sha256,
+    ),
+    deltaDepth: integer("delta_depth").notNull().default(0),
+    chainStoredBytes: integer("chain_stored_bytes").notNull().default(0),
+    data: bytea("data").notNull(),
+    createdAt: text("created_at").notNull().default(isoNowDefault),
+    lastTouchedAt: text("last_touched_at").notNull().default(isoNowDefault),
+  },
+  (table) => [index("revision_blobs_base_idx").on(table.deltaBaseSha256)],
+).enableRLS();
 
 export const nodeRevisions = pgTable(
   "node_revisions",
@@ -243,6 +253,8 @@ export const nodeRevisions = pgTable(
     tokenName: text("token_name"),
     summary: text("summary"),
     editCount: integer("edit_count").notNull().default(1),
+    isPinned: boolean("is_pinned").notNull().default(false),
+    pinLabel: text("pin_label"),
     createdAt: text("created_at").notNull().default(isoNowDefault),
     updatedAt: text("updated_at").notNull().default(isoNowDefault),
   },
@@ -250,7 +262,7 @@ export const nodeRevisions = pgTable(
     uniqueIndex("node_revisions_node_ver_idx").on(table.nodeId, table.version),
     index("node_revisions_sha_idx").on(table.contentSha256),
   ],
-);
+).enableRLS();
 
 export const media = pgTable(
   "media",

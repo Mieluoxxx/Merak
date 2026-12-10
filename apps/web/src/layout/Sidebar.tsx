@@ -53,14 +53,16 @@ import {
   Image as ImageIcon,
   KeyRound,
   Lock,
+  MoreHorizontal,
   Network,
+  Pencil,
   PenTool,
   Plus,
   Search,
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { memo, useMemo, useState, type FormEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { WorkbenchView } from "../features/agent/bridge.js";
 import {
   createNode,
@@ -216,6 +218,34 @@ const styles = stylex.create({
       default: "transparent",
       ":hover": colors.bgHover,
     },
+    color: {
+      default: colors.textSubtle,
+      ":hover": colors.text,
+    },
+    cursor: "pointer",
+    padding: 0,
+    transition: "background-color 150ms ease, color 150ms ease",
+  },
+  spaceActions: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2px",
+    flexShrink: 0,
+  },
+  spaceActionButton: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "22px",
+    height: "22px",
+    borderRadius: radius.sm,
+    borderWidth: 0,
+    borderStyle: "none",
+    backgroundColor: {
+      default: "transparent",
+      ":hover": colors.bgActive,
+    },
+    boxShadow: "none",
     color: {
       default: colors.textSubtle,
       ":hover": colors.text,
@@ -408,6 +438,23 @@ export const Sidebar = memo(function Sidebar({
   const [createSpaceError, setCreateSpaceError] = useState<string | null>(null);
   const [shareSpaceId, setShareSpaceId] = useState<string | null>(null);
   const [makePrivateTarget, setMakePrivateTarget] = useState<SpaceDto | null>(null);
+  const [renameTarget, setRenameTarget] = useState<SpaceDto | null>(null);
+  const [renameSpaceName, setRenameSpaceName] = useState("");
+  const [renameSpaceError, setRenameSpaceError] = useState<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameErrorId = useId();
+
+  useEffect(() => {
+    if (!renameTarget) return;
+    const frame = window.requestAnimationFrame(() => {
+      const input = renameInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [renameTarget?.id]);
 
   const shareTargetSpace = useMemo(
     () => (shareSpaceId ? spaces.find((s) => s.id === shareSpaceId) ?? null : null),
@@ -453,6 +500,28 @@ export const Sidebar = memo(function Sidebar({
     },
   });
 
+  const renameSpaceMutation = useMutation({
+    mutationFn: ({ spaceId, name }: { spaceId: string; name: string }) =>
+      updateSpace(spaceId, { name }),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData<SpaceDto[]>(workspaceQueryKeys.spaces(), (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() }),
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaceInvites(updated.id) }),
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.adminInviteCodes() }),
+      ]);
+      setRenameTarget(null);
+      setRenameSpaceName("");
+      setRenameSpaceError(null);
+      toast.success(`Renamed project to "${updated.name}"`);
+    },
+    onError: (err) => {
+      setRenameSpaceError(err instanceof Error ? err.message : "Failed to rename project");
+    },
+  });
+
   const createRootNodeMutation = useMutation({
     mutationFn: createNode,
     onSuccess: async (created) => {
@@ -473,6 +542,39 @@ export const Sidebar = memo(function Sidebar({
     setNewSpaceVisibility(visibility);
     setCreateSpaceError(null);
     setCreateSpaceOpen(true);
+  };
+
+  const openRenameSpaceDialog = (target: SpaceDto) => {
+    setRenameTarget(target);
+    setRenameSpaceName(target.name);
+    setRenameSpaceError(null);
+  };
+
+  const handleRenameSpaceSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!renameTarget) return;
+    setRenameSpaceError(null);
+    const trimmedName = renameSpaceName.trim();
+    if (!trimmedName) {
+      setRenameSpaceError("Project name is required.");
+      renameInputRef.current?.focus();
+      return;
+    }
+    if (trimmedName.length > 120) {
+      setRenameSpaceError("Project name must be 120 characters or fewer.");
+      renameInputRef.current?.focus();
+      return;
+    }
+    if (trimmedName === renameTarget.name) {
+      setRenameTarget(null);
+      setRenameSpaceName("");
+      setRenameSpaceError(null);
+      return;
+    }
+    renameSpaceMutation.mutate({
+      spaceId: renameTarget.id,
+      name: trimmedName,
+    });
   };
 
   const handleCreateSpaceSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -554,66 +656,98 @@ export const Sidebar = memo(function Sidebar({
                     </span>
                   </CollapsibleTrigger>
 
-                  {spaceItem.myRole !== "viewer" ? (
+                  <div {...stylex.props(styles.spaceActions)}>
+                    {spaceItem.myRole !== "viewer" ? (
+                      <Menu>
+                        <MenuTrigger
+                          data-variant="ghost"
+                          data-merak-sidebar-action="true"
+                          aria-label={`New asset in ${spaceItem.name}`}
+                          onClick={(event) => event.stopPropagation()}
+                          {...stylex.props(styles.spaceActionButton)}
+                        >
+                          <Plus size={13} aria-hidden="true" />
+                        </MenuTrigger>
+                        <MenuContent align="end" sideOffset={4}>
+                          <MenuGroup>
+                            <MenuGroupLabel>New in {spaceItem.name}</MenuGroupLabel>
+                            {(["folder", "doc", "excalidraw", "html", "canvas"] as const).map(
+                              (nodeType) => (
+                                <MenuItem
+                                  key={nodeType}
+                                  value={`space-create:${spaceItem.id}:${nodeType}`}
+                                  onSelect={() =>
+                                    createRootNodeMutation.mutate({
+                                      spaceId: spaceItem.id,
+                                      parentId: null,
+                                      type: nodeType,
+                                      title: DEFAULT_TITLES[nodeType],
+                                    })
+                                  }
+                                >
+                                  <MenuItemIcon>
+                                    {nodeType === "folder" ? (
+                                      <Folder size={13} aria-hidden="true" />
+                                    ) : nodeType === "doc" ? (
+                                      <FileText size={13} aria-hidden="true" />
+                                    ) : nodeType === "excalidraw" ? (
+                                      <PenTool size={13} aria-hidden="true" />
+                                    ) : nodeType === "html" ? (
+                                      <Blocks size={13} aria-hidden="true" />
+                                    ) : (
+                                      <Network size={13} aria-hidden="true" />
+                                    )}
+                                  </MenuItemIcon>
+                                  <span>
+                                    {nodeType === "folder"
+                                      ? "Folder"
+                                      : nodeType === "doc"
+                                        ? "Markdown Page"
+                                        : nodeType === "excalidraw"
+                                          ? "Excalidraw Whiteboard"
+                                          : nodeType === "html"
+                                            ? "HTML Artifact"
+                                            : "Infinite Canvas"}
+                                  </span>
+                                </MenuItem>
+                              ),
+                            )}
+                          </MenuGroup>
+                        </MenuContent>
+                      </Menu>
+                    ) : null}
+
                     <Menu>
                       <MenuTrigger
-                        aria-label={`Project actions for ${spaceItem.name}`}
-                        {...stylex.props(styles.sectionAddButton)}
+                        data-variant="ghost"
+                        data-merak-sidebar-action="true"
+                        aria-label={`More actions for ${spaceItem.name}`}
+                        onClick={(event) => event.stopPropagation()}
+                        {...stylex.props(styles.spaceActionButton)}
                       >
-                        <Plus size={13} />
+                        <MoreHorizontal size={13} aria-hidden="true" />
                       </MenuTrigger>
                       <MenuContent align="end" sideOffset={4}>
-                        <MenuGroup>
-                          <MenuGroupLabel>New in {spaceItem.name}</MenuGroupLabel>
-                          {(["folder", "doc", "excalidraw", "html", "canvas"] as const).map(
-                            (nodeType) => (
-                              <MenuItem
-                                key={nodeType}
-                                value={`space-create:${spaceItem.id}:${nodeType}`}
-                                onSelect={() =>
-                                  createRootNodeMutation.mutate({
-                                    spaceId: spaceItem.id,
-                                    parentId: null,
-                                    type: nodeType,
-                                    title: DEFAULT_TITLES[nodeType],
-                                  })
-                                }
-                              >
-                                <MenuItemIcon>
-                                  {nodeType === "folder" ? (
-                                    <Folder size={13} />
-                                  ) : nodeType === "doc" ? (
-                                    <FileText size={13} />
-                                  ) : nodeType === "excalidraw" ? (
-                                    <PenTool size={13} />
-                                  ) : nodeType === "html" ? (
-                                    <Blocks size={13} />
-                                  ) : (
-                                    <Network size={13} />
-                                  )}
-                                </MenuItemIcon>
-                                <span>
-                                  {nodeType === "folder"
-                                    ? "Folder"
-                                    : nodeType === "doc"
-                                      ? "Markdown Page"
-                                      : nodeType === "excalidraw"
-                                        ? "Excalidraw Whiteboard"
-                                        : nodeType === "html"
-                                          ? "HTML Artifact"
-                                          : "Infinite Canvas"}
-                                </span>
-                              </MenuItem>
-                            ),
-                          )}
-                        </MenuGroup>
-                        <MenuSeparator />
+                        {spaceItem.myRole === "owner" ? (
+                          <>
+                            <MenuItem
+                              value={`space-rename:${spaceItem.id}`}
+                              onSelect={() => openRenameSpaceDialog(spaceItem)}
+                            >
+                              <MenuItemIcon>
+                                <Pencil size={13} aria-hidden="true" />
+                              </MenuItemIcon>
+                              <span>Rename</span>
+                            </MenuItem>
+                            <MenuSeparator />
+                          </>
+                        ) : null}
                         <MenuItem
                           value={`space-share:${spaceItem.id}`}
                           onSelect={() => setShareSpaceId(spaceItem.id)}
                         >
                           <MenuItemIcon>
-                            <Users size={13} />
+                            <Users size={13} aria-hidden="true" />
                           </MenuItemIcon>
                           <span>
                             {spaceItem.myRole === "owner" ? "Share & Members" : "View Members"}
@@ -639,9 +773,9 @@ export const Sidebar = memo(function Sidebar({
                           >
                             <MenuItemIcon>
                               {spaceItem.visibility === "shared" ? (
-                                <Lock size={13} />
+                                <Lock size={13} aria-hidden="true" />
                               ) : (
-                                <Globe size={13} />
+                                <Globe size={13} aria-hidden="true" />
                               )}
                             </MenuItemIcon>
                             <span>
@@ -653,7 +787,7 @@ export const Sidebar = memo(function Sidebar({
                         ) : null}
                       </MenuContent>
                     </Menu>
-                  ) : null}
+                  </div>
                 </div>
 
                 <CollapsiblePanel {...stylex.props(styles.spaceTreeWrap)}>
@@ -807,6 +941,67 @@ export const Sidebar = memo(function Sidebar({
           </Inline>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !renameSpaceMutation.isPending) {
+            setRenameTarget(null);
+            setRenameSpaceName("");
+            setRenameSpaceError(null);
+          }
+        }}
+      >
+        <DialogBackdrop />
+        <DialogContent {...stylex.props(styles.dialogContent)}>
+          <DialogTitle>Rename Project</DialogTitle>
+          <DialogDescription>
+            Update the project name shown in the sidebar, header, and search results.
+          </DialogDescription>
+
+          <form onSubmit={handleRenameSpaceSubmit} {...stylex.props(styles.form)} noValidate>
+            <Stack gap="md">
+              <Field name="rename-space-name">
+                <FieldLabel>Project Name</FieldLabel>
+                <Input
+                  ref={renameInputRef}
+                  type="text"
+                  maxLength={120}
+                  enterKeyHint="done"
+                  placeholder="Project name"
+                  aria-invalid={Boolean(renameSpaceError) || undefined}
+                  aria-describedby={renameSpaceError ? renameErrorId : undefined}
+                  value={renameSpaceName}
+                  onValueChange={(val) => {
+                    setRenameSpaceName(val);
+                    if (renameSpaceError && val.trim().length > 0 && val.trim().length <= 120) {
+                      setRenameSpaceError(null);
+                    }
+                  }}
+                  autoFocus
+                  required
+                />
+                {renameSpaceError ? (
+                  <div id={renameErrorId} role="alert" {...stylex.props(styles.errorBanner)}>
+                    {renameSpaceError}
+                  </div>
+                ) : null}
+              </Field>
+
+              <Inline justify="end" gap="sm" xstyle={styles.dialogFooter}>
+                <DialogClose disabled={renameSpaceMutation.isPending}>Cancel</DialogClose>
+                <Button
+                  type="submit"
+                  data-variant="solid"
+                  disabled={renameSpaceMutation.isPending}
+                >
+                  {renameSpaceMutation.isPending ? "Saving..." : "Save Name"}
+                </Button>
+              </Inline>
+            </Stack>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={createSpaceOpen} onOpenChange={(nextOpen) => setCreateSpaceOpen(nextOpen)}>
         <DialogBackdrop />

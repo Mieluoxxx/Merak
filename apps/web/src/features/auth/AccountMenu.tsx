@@ -1,4 +1,7 @@
 import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
   Menu,
   MenuContent,
   MenuItem,
@@ -71,11 +74,6 @@ const styles = stylex.create({
     flexShrink: 0,
     overflow: "hidden",
   },
-  avatarImg: {
-    width: "100%",
-    height: "100%",
-    objectFit: "cover",
-  },
   userName: {
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -132,15 +130,12 @@ export function AccountMenu({
 
   return (
     <Menu>
-      <MenuTrigger aria-label="Account menu" {...stylex.props(styles.trigger)}>
+      <MenuTrigger data-variant="ghost" aria-label="Account menu" {...stylex.props(styles.trigger)}>
         <span {...stylex.props(styles.identity)}>
-          <span {...stylex.props(styles.avatar)}>
-            {user?.image ? (
-              <img src={user.image} alt="" {...stylex.props(styles.avatarImg)} />
-            ) : (
-              initials
-            )}
-          </span>
+          <Avatar {...stylex.props(styles.avatar)}>
+            {user?.image ? <AvatarImage src={user.image} alt="" /> : null}
+            <AvatarFallback>{initials}</AvatarFallback>
+          </Avatar>
           <span {...stylex.props(styles.userName)}>{displayName}</span>
         </span>
         <span {...stylex.props(styles.triggerChevron)}>

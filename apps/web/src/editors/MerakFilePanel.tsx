@@ -1,6 +1,7 @@
 import { filenameFromURL } from "@blocknote/core";
 import { FilePanelExtension } from "@blocknote/core/extensions";
 import { type FilePanelProps, useBlockNoteEditor, useExtension } from "@blocknote/react";
+import { Button, Input, Tabs, TabsList, TabsPanel, TabsTab } from "@merak/ui";
 import { colors, font, radius, shadow } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { Link2, Upload } from "lucide-react";
@@ -44,37 +45,13 @@ const styles = stylex.create({
     paddingBottom: 0,
     paddingLeft: "12px",
     paddingRight: "12px",
-    borderBottomWidth: "1px",
-    borderBottomStyle: "solid",
     borderBottomColor: colors.borderSubtle,
   },
   tabButton: {
-    position: "relative",
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
     height: "34px",
-    paddingTop: 0,
-    paddingBottom: 0,
     paddingLeft: "2px",
     paddingRight: "2px",
-    borderWidth: 0,
-    borderBottomWidth: "2px",
-    borderBottomStyle: "solid",
-    borderBottomColor: "transparent",
-    backgroundColor: "transparent",
-    color: {
-      default: colors.textMuted,
-      ":hover": colors.text,
-    },
-    fontFamily: font.sans,
     fontSize: "13px",
-    fontWeight: 500,
-    cursor: "pointer",
-  },
-  tabButtonActive: {
-    color: colors.text,
-    borderBottomColor: colors.text,
   },
   body: {
     paddingTop: "12px",
@@ -142,39 +119,8 @@ const styles = stylex.create({
     flexDirection: "column",
     gap: "8px",
   },
-  urlInput: {
-    width: "100%",
-    height: "32px",
-    paddingLeft: "10px",
-    paddingRight: "10px",
-    borderRadius: "6px",
-    backgroundColor: colors.bgSubtle,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: {
-      default: colors.border,
-      ":focus": colors.accent,
-    },
-    color: colors.text,
-    fontFamily: font.sans,
-    fontSize: "13px",
-    outlineStyle: "none",
-  },
   submitButton: {
     width: "100%",
-    height: "32px",
-    borderWidth: 0,
-    borderRadius: "6px",
-    backgroundColor: colors.accent,
-    color: "#ffffff",
-    fontFamily: font.sans,
-    fontSize: "13px",
-    fontWeight: 500,
-    cursor: "pointer",
-  },
-  submitButtonDisabled: {
-    opacity: 0.45,
-    cursor: "not-allowed",
   },
 });
 
@@ -268,86 +214,78 @@ export function MerakFilePanel({ blockId }: FilePanelProps) {
 
   return (
     <div data-merak-file-panel="true" {...stylex.props(styles.card)}>
-      <div role="tablist" {...stylex.props(styles.tabBar)}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "upload"}
-          onClick={() => setTab("upload")}
-          {...stylex.props(styles.tabButton, tab === "upload" && styles.tabButtonActive)}
-        >
-          <Upload size={13} />
-          <span>Upload</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "embed"}
-          onClick={() => setTab("embed")}
-          {...stylex.props(styles.tabButton, tab === "embed" && styles.tabButtonActive)}
-        >
-          <Link2 size={13} />
-          <span>Embed link</span>
-        </button>
-      </div>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          if (next === "upload" || next === "embed") {
+            setTab(next);
+          }
+        }}
+      >
+        <TabsList {...stylex.props(styles.tabBar)}>
+          <TabsTab value="upload" {...stylex.props(styles.tabButton)}>
+            <Upload size={13} aria-hidden="true" />
+            <span>Upload</span>
+          </TabsTab>
+          <TabsTab value="embed" {...stylex.props(styles.tabButton)}>
+            <Link2 size={13} aria-hidden="true" />
+            <span>Embed link</span>
+          </TabsTab>
+        </TabsList>
 
-      <div {...stylex.props(styles.body)}>
-        {tab === "upload" ? (
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={accept}
-              onChange={handleFileChange}
-              {...stylex.props(styles.hiddenInput)}
-            />
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={handleDrop}
-              {...stylex.props(styles.dropzone, dragOver && styles.dropzoneActive)}
-            >
-              <span {...stylex.props(styles.dropzoneTitle)}>
-                <Upload size={14} />
-                <span>{uploading ? "Uploading..." : `Upload ${mediaLabel}`}</span>
-              </span>
-              <span {...stylex.props(styles.dropzoneHint)}>
-                Click to browse or drag &amp; drop
-              </span>
-            </button>
-            {uploadFailed ? (
-              <div {...stylex.props(styles.errorText)}>Upload failed. Please try again.</div>
-            ) : null}
-          </>
-        ) : (
+        <TabsPanel value="upload" {...stylex.props(styles.body)}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={accept}
+            onChange={handleFileChange}
+            {...stylex.props(styles.hiddenInput)}
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            {...stylex.props(styles.dropzone, dragOver && styles.dropzoneActive)}
+          >
+            <span {...stylex.props(styles.dropzoneTitle)}>
+              <Upload size={14} aria-hidden="true" />
+              <span>{uploading ? "Uploading..." : `Upload ${mediaLabel}`}</span>
+            </span>
+            <span {...stylex.props(styles.dropzoneHint)}>
+              Click to browse or drag &amp; drop
+            </span>
+          </button>
+          {uploadFailed ? (
+            <div {...stylex.props(styles.errorText)}>Upload failed. Please try again.</div>
+          ) : null}
+        </TabsPanel>
+
+        <TabsPanel value="embed" {...stylex.props(styles.body)}>
           <form onSubmit={handleEmbedSubmit} {...stylex.props(styles.embedForm)}>
-            <input
+            <Input
               type="url"
               value={embedUrl}
-              onChange={(e) => setEmbedUrl(e.target.value)}
+              onValueChange={setEmbedUrl}
               placeholder={`Paste the ${mediaLabel} link...`}
               autoFocus
-              {...stylex.props(styles.urlInput)}
             />
-            <button
+            <Button
               type="submit"
+              data-variant="solid"
               disabled={!hasUrl}
-              {...stylex.props(
-                styles.submitButton,
-                !hasUrl && styles.submitButtonDisabled,
-              )}
+              {...stylex.props(styles.submitButton)}
             >
               {`Embed ${mediaLabel}`}
-            </button>
+            </Button>
           </form>
-        )}
-      </div>
+        </TabsPanel>
+      </Tabs>
     </div>
   );
 }

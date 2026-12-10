@@ -266,13 +266,16 @@ export const manageNodeOutputSchema = z.object({
 });
 
 export const nodeRevisionsOutputSchema = z.object({
-  action: z.enum(["list", "get", "diff", "restored"]),
+  action: z.enum(["list", "get", "diff", "pinned", "restored"]),
   nodeId: z.string().optional(),
   currentVersion: z.number().int().positive().optional(),
   revisions: z.array(nodeRevisionDtoSchema).optional(),
-  revision: nodeRevisionDetailDtoSchema.optional(),
+  revision: z.union([nodeRevisionDetailDtoSchema, nodeRevisionDtoSchema]).optional(),
   fromVersion: z.number().int().positive().optional(),
   toVersion: z.number().int().positive().optional(),
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+  coarse: z.boolean().optional(),
   diff: z.string().optional(),
   restoredFrom: z.union([z.string(), z.number().int().positive()]).optional(),
   node: nodeReceiptSummarySchema.optional(),
