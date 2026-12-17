@@ -1264,17 +1264,7 @@
 }
 
 [data-theme="dark"] .merak-eq-popover,
-[data-merak-theme="dark"] [data-merak-equation-popover="true"][data-slot="popover-content"] {
-  width: auto;
-  max-width: none;
-  overflow: visible;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.merak-eq-popover {
+[data-merak-theme="dark"] .merak-eq-popover {
   background-color: #252525;
   color: #f0efed;
   box-shadow:
@@ -1422,6 +1412,43 @@
 [data-merak-theme="dark"] .merak-eq-error-bar {
   border-top-color: rgba(255, 255, 255, 0.08);
   color: #eb5757;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .merak-eq-popover {
+    background-color: #252525;
+    color: #f0efed;
+    box-shadow:
+      0 0 0 1px #383836,
+      0 14px 28px -6px rgba(25, 25, 25, 0.35),
+      0 2px 4px -1px rgba(25, 25, 25, 0.2);
+  }
+
+  :root:not([data-theme="light"]) .merak-eq-highlight-mirror {
+    color: #f0efed;
+  }
+
+  :root:not([data-theme="light"]) .merak-eq-latex-cmd {
+    color: #e5c07b;
+  }
+
+  :root:not([data-theme="light"]) .merak-eq-latex-brace {
+    color: #9b9a97;
+  }
+
+  :root:not([data-theme="light"]) .merak-eq-textarea {
+    caret-color: #f0efed;
+  }
+
+  :root:not([data-theme="light"]) .merak-eq-textarea::placeholder {
+    color: #7d7a75;
+    -webkit-text-fill-color: #7d7a75;
+  }
+
+  :root:not([data-theme="light"]) .merak-eq-error-bar {
+    border-top-color: rgba(255, 255, 255, 0.08);
+    color: #eb5757;
+  }
 }
 
 /* Notion-style floating Table of Contents */
