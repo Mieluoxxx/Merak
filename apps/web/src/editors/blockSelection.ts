@@ -80,11 +80,13 @@ export type BlockMenuShortcutAction =
   | "delete"
   | "duplicate"
   | "copy"
+  | "cut"
   | "move-up"
   | "move-down";
 
 export interface BlockMenuShortcutInput {
   key: string;
+  code?: string;
   metaKey?: boolean;
   ctrlKey?: boolean;
   altKey?: boolean;
@@ -118,14 +120,24 @@ export function resolveBlockMenuShortcut(
   if (!hasCmd || input.altKey) return null;
 
   const lowerKey = input.key.toLowerCase();
-  if (input.isEditable && lowerKey === "d" && !input.shiftKey) {
+  const isLatinKey = /^[a-z]$/.test(lowerKey);
+  const isKey = (letter: string, code: string) =>
+    lowerKey === letter || (!isLatinKey && input.code === code);
+
+  if (input.isEditable && isKey("d", "KeyD") && !input.shiftKey) {
     return "duplicate";
   }
-  if (lowerKey === "c" && !input.shiftKey) {
+  if (isKey("c", "KeyC") && !input.shiftKey) {
     if (input.isSearchInput && input.hasSearchSelection) {
       return null;
     }
     return "copy";
+  }
+  if (input.isEditable && isKey("x", "KeyX") && !input.shiftKey) {
+    if (input.isSearchInput && input.hasSearchSelection) {
+      return null;
+    }
+    return "cut";
   }
   if (input.isEditable && input.shiftKey && input.key === "ArrowUp") {
     return "move-up";
@@ -135,6 +147,26 @@ export function resolveBlockMenuShortcut(
   }
 
   return null;
+}
+
+export interface MerakBlockClipboardPayload {
+  markdown: string;
+  blocks: Record<string, unknown>[];
+}
+
+let merakBlockClipboard: MerakBlockClipboardPayload | null = null;
+
+export function setMerakBlockClipboard<
+  T extends { id?: string; type?: unknown; props?: unknown; content?: unknown; children?: unknown[] },
+>(markdown: string, blocks: readonly T[]): void {
+  merakBlockClipboard = {
+    markdown,
+    blocks: cloneBlocksForDuplicate(blocks),
+  };
+}
+
+export function getMerakBlockClipboard(): MerakBlockClipboardPayload | null {
+  return merakBlockClipboard;
 }
 
 export function cloneBlocksForDuplicate<

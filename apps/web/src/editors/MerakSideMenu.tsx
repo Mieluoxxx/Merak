@@ -28,6 +28,7 @@ import {
   Plus,
   Quote,
   RefreshCw,
+  Scissors,
   Search,
   Trash2,
   Type,
@@ -48,7 +49,11 @@ import {
   extractBlockPlainText,
   getBlockTypeLabel,
 } from "./blockMetrics.js";
-import { cloneBlocksForDuplicate, resolveBlockMenuShortcut } from "./blockSelection.js";
+import {
+  cloneBlocksForDuplicate,
+  resolveBlockMenuShortcut,
+  setMerakBlockClipboard,
+} from "./blockSelection.js";
 import {
   clampImageWidth,
   formatImageMarkdown,
@@ -631,39 +636,70 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
 
   const blockLabel = targetBlock ? getBlockTypeLabel(targetBlock) : "Block";
 
-  const handleCopyMarkdown = useCallback(async () => {
-    if (!targetBlockId) return;
-    const current = editor.getBlock(targetBlockId);
-    if (!current) return;
-    try {
-      let md: string;
+  const serializeBlockToMarkdown = useCallback(
+    (current: NonNullable<ReturnType<typeof editor.getBlock>>): string => {
       if ((current.type as string) === "merakBlockEquation") {
         const currentProps = current.props as Record<string, unknown> | undefined;
         const latex = typeof currentProps?.latex === "string" ? currentProps.latex : "";
-        md = formatBlockEquationMarkdown(latex);
-      } else if ((current.type as string) === "image") {
+        return formatBlockEquationMarkdown(latex);
+      }
+      if ((current.type as string) === "image") {
         const currentProps = current.props as Record<string, unknown> | undefined;
         const url = typeof currentProps?.url === "string" ? currentProps.url : "";
-        md = formatImageMarkdown({
+        return formatImageMarkdown({
           url,
           caption: typeof currentProps?.caption === "string" ? currentProps.caption : "",
           previewWidth: clampImageWidth(currentProps?.previewWidth),
           textAlignment: normalizeImageAlignment(currentProps?.textAlignment),
         });
-      } else {
-        const { blocks: prepared, equations } = replaceInlineEquationsWithPlaceholders([current]);
-        md = restoreInlineMathInMarkdown(
-          editor.blocksToMarkdownLossy(prepared as Parameters<typeof editor.blocksToMarkdownLossy>[0]),
-          equations,
-        );
       }
+      const { blocks: prepared, equations } = replaceInlineEquationsWithPlaceholders([current]);
+      return restoreInlineMathInMarkdown(
+        editor.blocksToMarkdownLossy(prepared as Parameters<typeof editor.blocksToMarkdownLossy>[0]),
+        equations,
+      );
+    },
+    [editor],
+  );
+
+  const handleCopyMarkdown = useCallback(async () => {
+    if (!targetBlockId) return;
+    const current = editor.getBlock(targetBlockId);
+    if (!current) return;
+    try {
+      const md = serializeBlockToMarkdown(current);
+      setMerakBlockClipboard(md, [current]);
       await navigator.clipboard.writeText(md);
       toast.success("Copied block Markdown");
     } catch {
       toast.error("Failed to copy block Markdown");
     }
     closeMenu();
-  }, [closeMenu, editor, targetBlockId]);
+  }, [closeMenu, editor, serializeBlockToMarkdown, targetBlockId]);
+
+  const handleCut = useCallback(async () => {
+    if (!targetBlockId || !editor.isEditable) return;
+    const current = editor.getBlock(targetBlockId);
+    if (!current) return;
+    try {
+      const md = serializeBlockToMarkdown(current);
+      setMerakBlockClipboard(md, [current]);
+      await navigator.clipboard.writeText(md);
+      const remaining = editor.document.filter((b) => b.id !== targetBlockId);
+      if (remaining.length === 0) {
+        editor.replaceBlocks([targetBlockId], [{ type: "paragraph" }]);
+      } else {
+        editor.removeBlocks([targetBlockId]);
+      }
+      toast.success("Cut block");
+    } catch {
+      toast.error("Failed to cut block");
+    }
+    closeMenu();
+    queueMicrotask(() => {
+      editor.focus();
+    });
+  }, [closeMenu, editor, serializeBlockToMarkdown, targetBlockId]);
 
   const handleDuplicate = useCallback(() => {
     if (!targetBlockId) return;
@@ -723,6 +759,7 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
 
       const action = resolveBlockMenuShortcut({
         key: event.key,
+        code: event.code,
         metaKey: event.metaKey,
         ctrlKey: event.ctrlKey,
         altKey: event.altKey,
@@ -745,6 +782,8 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
         handleDuplicate();
       } else if (action === "copy") {
         void handleCopyMarkdown();
+      } else if (action === "cut") {
+        void handleCut();
       } else if (action === "move-up") {
         handleMoveUp();
       } else if (action === "move-down") {
@@ -757,6 +796,7 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
   }, [
     editor,
     handleCopyMarkdown,
+    handleCut,
     handleDelete,
     handleDuplicate,
     handleMoveDown,
@@ -865,10 +905,18 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
       {
         id: "copy-markdown",
         label: "Copy Markdown",
-        keywords: "copy markdown md link clipboard",
+        keywords: "copy markdown md link clipboard 复制",
         shortcut: "⌘C",
         icon: Copy,
         run: () => void handleCopyMarkdown(),
+      },
+      {
+        id: "cut",
+        label: "Cut",
+        keywords: "cut remove clipboard move 剪切",
+        shortcut: "⌘X",
+        icon: Scissors,
+        run: () => void handleCut(),
       },
       {
         id: "duplicate",
@@ -910,6 +958,7 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
     canConvert,
     handleComment,
     handleCopyMarkdown,
+    handleCut,
     handleDelete,
     handleDuplicate,
     handleMoveDown,
@@ -1125,6 +1174,21 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
                     <span {...stylex.props(styles.actionText)}>Copy Markdown</span>
                   </span>
                   <span {...stylex.props(styles.shortcutText)}>⌘C</span>
+                </button>
+
+                <button
+                  type="button"
+                  onMouseEnter={handleCloseSubmenuOnOtherHover}
+                  onClick={() => void handleCut()}
+                  {...stylex.props(styles.actionRow)}
+                >
+                  <span {...stylex.props(styles.actionLeft)}>
+                    <span {...stylex.props(styles.actionIcon)}>
+                      <Scissors size={14} />
+                    </span>
+                    <span {...stylex.props(styles.actionText)}>Cut</span>
+                  </span>
+                  <span {...stylex.props(styles.shortcutText)}>⌘X</span>
                 </button>
 
                 <button

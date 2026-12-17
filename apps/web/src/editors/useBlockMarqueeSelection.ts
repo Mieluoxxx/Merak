@@ -21,6 +21,7 @@ export interface UseBlockMarqueeSelectionOptions {
   nodeId: string;
   highlightedBlockId?: string | null;
   onCopySelected: (ids: string[]) => void | Promise<void>;
+  onCutSelected: (ids: string[]) => void | Promise<void>;
   onDuplicateSelected: (ids: string[]) => void;
   onDeleteSelected: (ids: string[]) => void;
 }
@@ -72,6 +73,7 @@ export function useBlockMarqueeSelection({
   nodeId,
   highlightedBlockId = null,
   onCopySelected,
+  onCutSelected,
   onDuplicateSelected,
   onDeleteSelected,
 }: UseBlockMarqueeSelectionOptions) {
@@ -89,12 +91,14 @@ export function useBlockMarqueeSelection({
   const callbacksRef = useRef({
     getDocumentBlocks,
     onCopySelected,
+    onCutSelected,
     onDuplicateSelected,
     onDeleteSelected,
   });
   callbacksRef.current = {
     getDocumentBlocks,
     onCopySelected,
+    onCutSelected,
     onDuplicateSelected,
     onDeleteSelected,
   };
@@ -224,13 +228,25 @@ export function useBlockMarqueeSelection({
         return;
       }
 
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d" && !readOnly) {
+      const hasMod = event.metaKey || event.ctrlKey;
+      const lowerKey = event.key.toLowerCase();
+      const isLatinKey = /^[a-z]$/.test(lowerKey);
+      const isKey = (letter: string, code: string) =>
+        lowerKey === letter || (!isLatinKey && event.code === code);
+
+      if (hasMod && !event.altKey && !event.shiftKey && isKey("d", "KeyD") && !readOnly) {
         event.preventDefault();
         callbacksRef.current.onDuplicateSelected(ids);
         return;
       }
 
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
+      if (hasMod && !event.altKey && !event.shiftKey && isKey("x", "KeyX") && !readOnly) {
+        event.preventDefault();
+        void callbacksRef.current.onCutSelected(ids);
+        return;
+      }
+
+      if (hasMod && !event.altKey && !event.shiftKey && isKey("c", "KeyC")) {
         event.preventDefault();
         void callbacksRef.current.onCopySelected(ids);
       }
