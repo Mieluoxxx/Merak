@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cloneBlocksForDuplicate } from "./blockSelection.js";
+import { closeHistoryGroup } from "./editorHistory.js";
 import {
   extractCodeBlockText,
   filterCodeLanguages,
@@ -339,7 +340,9 @@ function MerakCodeBlockView({
   const handleSelectLanguage = useCallback(
     (langId: string) => {
       if (editor.isEditable) {
+        closeHistoryGroup(editor);
         editor.updateBlock(block.id, { props: { language: langId } });
+        closeHistoryGroup(editor);
       }
       setLangOpen(false);
       setLangQuery("");
@@ -373,16 +376,19 @@ function MerakCodeBlockView({
     const liveBlock = editor.getBlock(block.id);
     if (!liveBlock) return;
     const clones = cloneBlocksForDuplicate([liveBlock]);
+    closeHistoryGroup(editor);
     editor.insertBlocks(
       clones as Parameters<typeof editor.insertBlocks>[0],
       liveBlock.id,
       "after",
     );
+    closeHistoryGroup(editor);
     setMoreOpen(false);
   }, [block.id, editor]);
 
   const handleDelete = useCallback(() => {
     setMoreOpen(false);
+    closeHistoryGroup(editor);
     const remaining = editor.document.filter((entry) => entry.id !== block.id);
     if (remaining.length === 0) {
       editor.replaceBlocks(
@@ -392,6 +398,7 @@ function MerakCodeBlockView({
     } else {
       editor.removeBlocks([block.id]);
     }
+    closeHistoryGroup(editor);
   }, [block.id, editor]);
 
   const stopEditorMouseDown = useCallback((event: React.MouseEvent) => {
