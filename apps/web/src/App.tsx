@@ -16,7 +16,7 @@ import {
   toast,
   type ThemeMode,
 } from "@merak/ui";
-import { colors, font, radius, space } from "@merak/ui/tokens.stylex";
+import { colors, darkTheme, font, lightTheme, radius, space } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Blocks, Clock, Eye, FileText, Folder, Lock, Network, PenTool, Users } from "lucide-react";
@@ -29,6 +29,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { BrandLogo } from "./components/BrandLogo.js";
+import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { AssetEditorRouter } from "./editors/AssetEditorRouter.js";
 import { NodeHistoryDrawer } from "./editors/NodeHistoryDrawer.js";
 import { NodeMenuPopover } from "./editors/NodeMenuPopover.js";
@@ -52,7 +53,21 @@ import {
 import { AuthScreen } from "./features/auth/index.js";
 import { SpaceShareDialog } from "./features/spaces/SpaceShareDialog.js";
 import { WorkbenchLayout } from "./layout/WorkbenchLayout.js";
+import { ApiError, onApiUnauthorized } from "./lib/api.js";
 import { useSession } from "./lib/auth-client.js";
+import {
+  THEME_STORAGE_KEY,
+  applyDocumentTheme,
+  clearStoredWorkspaceState,
+  clearWorkspaceStateFromUrl,
+  parseThemeMode,
+  readInitialWorkspaceState,
+  readStoredTheme,
+  readWorkspaceStateFromUrl,
+  syncWorkspaceStateToUrl,
+  writeStoredTheme,
+  writeStoredWorkspaceState,
+} from "./lib/preferences.js";
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
@@ -181,12 +196,39 @@ export function App() {
   const queryClient = useQueryClient();
   const session = useSession();
 
-  const [themeMode, setThemeMode] = useState<ThemeMode>("system");
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readStoredTheme);
   const resolvedTheme = useResolvedTheme(themeMode);
 
-  const [activeView, setActiveView] = useState<WorkbenchView>("workspace");
-  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const handleThemeChange = useCallback((next: ThemeMode) => {
+    setThemeMode(next);
+    writeStoredTheme(next);
+  }, []);
+
+  useEffect(() => {
+    applyDocumentTheme(themeMode, {
+      light: stylex.props(lightTheme).className,
+      dark: stylex.props(darkTheme).className,
+    });
+  }, [themeMode]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== THEME_STORAGE_KEY && event.key !== null) return;
+      setThemeMode(parseThemeMode(event.newValue));
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
+  const initialWorkspaceState = useMemo(() => readInitialWorkspaceState(), []);
+  const [activeView, setActiveView] = useState<WorkbenchView>(initialWorkspaceState.activeView);
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(
+    initialWorkspaceState.activeSpaceId,
+  );
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    initialWorkspaceState.selectedNodeId,
+  );
 
   const [draft, setDraft] = useState<{ nodeId: string; content: string; title: string } | null>(
     null,
@@ -210,6 +252,8 @@ export function App() {
   >(null);
   const lastActivityPingRef = useRef(0);
   const redeemedInviteRef = useRef<string | null>(null);
+  const navHistoryModeRef = useRef<"replace" | "push" | "pop">("replace");
+  const unauthorizedHandledRef = useRef(false);
   const stagedPatchRef = useRef<Map<string, NodePatchPayload>>(new Map());
   const activeNodeRef = useRef<NodeDetailDto | null>(null);
   const activeSpaceRef = useRef<SpaceDto | null>(null);
@@ -337,6 +381,7 @@ export function App() {
       .then(async (result) => {
         clearUrlInvite();
         await queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() });
+        navHistoryModeRef.current = "push";
         setActiveView("workspace");
         setActiveSpaceId(result.spaceId);
         setSelectedNodeId(null);
@@ -356,10 +401,47 @@ export function App() {
     queryKey: workspaceQueryKeys.node(selectedNodeId ?? "__none__"),
     queryFn: () => fetchNode(selectedNodeId!),
     enabled: isAuthenticated && Boolean(selectedNodeId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        return false;
+      }
+      return failureCount < 2;
+    },
   });
 
   const activeNode = selectedNodeId ? (nodeQuery.data ?? null) : null;
   activeNodeRef.current = activeNode;
+
+  useEffect(() => {
+    if (!selectedNodeId || !nodeQuery.isError) return;
+    if (
+      nodeQuery.error instanceof ApiError &&
+      (nodeQuery.error.status === 403 || nodeQuery.error.status === 404)
+    ) {
+      setSelectedNodeId(null);
+    }
+  }, [selectedNodeId, nodeQuery.isError, nodeQuery.error]);
+
+  useEffect(() => {
+    if (activeSpaceId === null && activeNode?.spaceId) {
+      setActiveSpaceId(activeNode.spaceId);
+    }
+  }, [activeNode?.spaceId, activeSpaceId]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !spacesQuery.isSuccess) return;
+    const persisted = {
+      activeView,
+      activeSpaceId: effectiveSpaceId,
+      selectedNodeId,
+    };
+    writeStoredWorkspaceState(persisted);
+    const mode = navHistoryModeRef.current;
+    navHistoryModeRef.current = "replace";
+    if (mode !== "pop") {
+      syncWorkspaceStateToUrl(persisted, mode);
+    }
+  }, [isAuthenticated, spacesQuery.isSuccess, activeView, effectiveSpaceId, selectedNodeId]);
 
   const effectiveDraftContent =
     activeNode && draft?.nodeId === activeNode.id ? draft.content : (activeNode?.content ?? "");
@@ -508,6 +590,89 @@ export function App() {
       flushPendingSave();
     };
   }, [flushPendingSave]);
+
+  const hasUnsavedWork = isDirty || saveStatus === "saving" || saveStatus === "error";
+
+  useEffect(() => {
+    if (!hasUnsavedWork) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      flushPendingSave({ keepalive: true });
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [hasUnsavedWork, flushPendingSave]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePopState = () => {
+      flushPendingSave();
+      const next = readWorkspaceStateFromUrl();
+      navHistoryModeRef.current = "pop";
+      setActiveView(next.activeView);
+      setActiveSpaceId(next.activeSpaceId);
+      setSelectedNodeId(next.selectedNodeId);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [flushPendingSave]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      unauthorizedHandledRef.current = false;
+    }
+    if (!isAuthenticated) return;
+    return onApiUnauthorized(() => {
+      if (unauthorizedHandledRef.current) return;
+      unauthorizedHandledRef.current = true;
+      toast.error("Your session has expired. Please sign in again.");
+      void session.refetch();
+    });
+  }, [isAuthenticated, session]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (session.isPending) {
+      document.title = "Merak — Living Workspace";
+      return;
+    }
+    if (!session.data) {
+      document.title = "Sign In — Merak";
+      return;
+    }
+    if (activeView === "gallery") {
+      document.title = "Media Gallery — Merak";
+      return;
+    }
+    if (activeView === "mcp-tokens") {
+      document.title = "MCP Tokens — Merak";
+      return;
+    }
+    if (activeView === "admin") {
+      document.title = "Admin & Backups — Merak";
+      return;
+    }
+    if (activeNode) {
+      const title = (effectiveDraftTitle || activeNode.title || "Untitled").trim();
+      document.title = `${title} — Merak`;
+      return;
+    }
+    if (activeSpace?.name) {
+      document.title = `${activeSpace.name} — Merak`;
+      return;
+    }
+    document.title = "Merak — Living Workspace";
+  }, [
+    session.isPending,
+    session.data,
+    activeView,
+    activeNode,
+    effectiveDraftTitle,
+    activeSpace?.name,
+  ]);
 
   const pingEditingPresence = useCallback((nodeId: string) => {
     const now = Date.now();
@@ -843,6 +1008,7 @@ export function App() {
       await queryClient.invalidateQueries({
         queryKey: workspaceQueryKeys.tree(created.spaceId),
       });
+      navHistoryModeRef.current = "push";
       setActiveView("workspace");
       setActiveSpaceId(created.spaceId);
       setSelectedNodeId(created.id);
@@ -935,8 +1101,11 @@ export function App() {
   );
 
   const handleSignedOut = useCallback(() => {
+    setActiveView("workspace");
     setSelectedNodeId(null);
     setActiveSpaceId(null);
+    clearStoredWorkspaceState();
+    clearWorkspaceStateFromUrl();
     queryClient.clear();
     void session.refetch();
   }, [queryClient, session]);
@@ -944,19 +1113,44 @@ export function App() {
   const handleSpaceLeft = useCallback(
     (leftSpaceId: string) => {
       if (activeSpaceId === leftSpaceId || activeNode?.spaceId === leftSpaceId) {
+        if (contentTimerRef.current) {
+          clearTimeout(contentTimerRef.current);
+          contentTimerRef.current = null;
+        }
+        if (titleTimerRef.current) {
+          clearTimeout(titleTimerRef.current);
+          titleTimerRef.current = null;
+        }
+        if (activeNode?.spaceId === leftSpaceId) {
+          stagedPatchRef.current.delete(activeNode.id);
+        }
+        setDraft(null);
+        setIsDirty(false);
+        setSaveStatus("idle");
         setSelectedNodeId(null);
         setActiveSpaceId(null);
       }
       void queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() });
     },
-    [activeNode?.spaceId, activeSpaceId, queryClient],
+    [activeNode?.id, activeNode?.spaceId, activeSpaceId, queryClient],
   );
+
+  const handleActiveViewChange = useCallback((next: WorkbenchView) => {
+    navHistoryModeRef.current = "push";
+    setActiveView(next);
+  }, []);
+
+  const handleActiveSpaceChange = useCallback((next: string | null) => {
+    navHistoryModeRef.current = "push";
+    setActiveSpaceId(next);
+  }, []);
 
   const selectNodeAndFlush = useCallback(
     (nodeId: string, spaceId?: string) => {
       if (nodeId !== selectedNodeId) {
         flushPendingSave();
       }
+      navHistoryModeRef.current = "push";
       if (spaceId) setActiveSpaceId(spaceId);
       setSelectedNodeId(nodeId);
     },
@@ -1163,13 +1357,13 @@ export function App() {
       <WorkbenchLayout
       spaces={spaces}
       activeView={activeView}
-      onActiveViewChange={setActiveView}
+      onActiveViewChange={handleActiveViewChange}
       activeSpaceId={effectiveSpaceId}
-      onActiveSpaceChange={setActiveSpaceId}
+      onActiveSpaceChange={handleActiveSpaceChange}
       selectedNodeId={selectedNodeId}
       onSelectNode={selectNodeAndFlush}
       theme={themeMode}
-      onThemeChange={setThemeMode}
+      onThemeChange={handleThemeChange}
       editingContext={editingContextValue}
       onReloadRemoteNode={handleReloadRemoteNode}
       onCollabReset={handleCollabResetStable}
@@ -1192,6 +1386,7 @@ export function App() {
         ) : null
       }
       onNodeCreated={(created) => {
+        navHistoryModeRef.current = "push";
         setActiveSpaceId(created.spaceId);
         setSelectedNodeId(created.id);
       }}
@@ -1201,6 +1396,7 @@ export function App() {
         }
       }}
       onSpaceLeft={handleSpaceLeft}
+      onSpaceDeleted={handleSpaceLeft}
       onSignedOut={handleSignedOut}
     >
       {selectedNodeId && nodeQuery.isLoading ? (
@@ -1221,24 +1417,26 @@ export function App() {
         </div>
       ) : activeNode && editorNodeValue ? (
         <div {...stylex.props(styles.editorContainer)}>
-          <AssetEditorRouter
-            key={`${activeNode.id}:${collabResetNonce}`}
-            node={editorNodeValue}
-            readOnly={isReadOnly}
-            theme={resolvedTheme}
-            onChange={handleContentChange}
-            onSave={handleImmediateSave}
-            onCollabProject={handleCollabProject}
-            onEditActivity={handleEditActivityStable}
-            onTitleChange={handleTitleChange}
-            onTitleCommit={handleTitleCommit}
-            onUpdateMeta={handleUpdateMeta}
-            headerActionsContainer={editorHeaderSlot}
-            onUploadMedia={handleUploadMediaStable}
-            onCreateChild={handleCreateChild}
-            onOpenNode={handleOpenNodeStable}
-            resolveNode={resolveNodeStable}
-          />
+          <ErrorBoundary scope="editor" resetKey={`${activeNode.id}:${collabResetNonce}`}>
+            <AssetEditorRouter
+              key={`${activeNode.id}:${collabResetNonce}`}
+              node={editorNodeValue}
+              readOnly={isReadOnly}
+              theme={resolvedTheme}
+              onChange={handleContentChange}
+              onSave={handleImmediateSave}
+              onCollabProject={handleCollabProject}
+              onEditActivity={handleEditActivityStable}
+              onTitleChange={handleTitleChange}
+              onTitleCommit={handleTitleCommit}
+              onUpdateMeta={handleUpdateMeta}
+              headerActionsContainer={editorHeaderSlot}
+              onUploadMedia={handleUploadMediaStable}
+              onCreateChild={handleCreateChild}
+              onOpenNode={handleOpenNodeStable}
+              resolveNode={resolveNodeStable}
+            />
+          </ErrorBoundary>
         </div>
       ) : (
         <EmptyState

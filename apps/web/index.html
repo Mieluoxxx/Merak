@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)" />
+    <script>
+      try {
+        var t = localStorage.getItem("merak:theme");
+        if (t === "light" || t === "dark") {
+          var m = document.querySelector('meta[name="color-scheme"]');
+          if (m) m.setAttribute("content", t);
+          document.documentElement.dataset.theme = t;
+          var tc = document.createElement("meta");
+          tc.name = "theme-color";
+          tc.id = "merak-theme-color-override";
+          tc.content = t === "dark" ? "#191919" : "#ffffff";
+          document.head.appendChild(tc);
+        }
+      } catch (e) {}
+    </script>
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />

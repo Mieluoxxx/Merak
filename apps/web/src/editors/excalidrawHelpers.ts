@@ -122,3 +122,24 @@ export function serializeExcalidrawDocument(input: SerializeExcalidrawInput): st
 export function countActiveExcalidrawElements(doc: ExcalidrawDocument): number {
   return doc.elements.filter((el) => el.isDeleted !== true).length;
 }
+
+/**
+ * Resolves stored `/api/media/:id` file references into runtime API URLs for
+ * Excalidraw rendering and SVG export.
+ */
+export function hydrateExcalidrawFiles(
+  files: Record<string, unknown>,
+  resolveUrl: (url: string) => string,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(files).map(([fileId, rawEntry]) => {
+      if (rawEntry && typeof rawEntry === "object") {
+        const entry = rawEntry as Record<string, unknown>;
+        if (typeof entry.dataURL === "string" && entry.dataURL.startsWith("/api/media/")) {
+          return [fileId, { ...entry, dataURL: resolveUrl(entry.dataURL) }];
+        }
+      }
+      return [fileId, rawEntry];
+    }),
+  );
+}

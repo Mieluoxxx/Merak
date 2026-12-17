@@ -180,6 +180,7 @@ export interface WorkbenchLayoutProps {
   children?: ReactNode;
   /** Callbacks for lifecycle events. */
   onSpaceLeft?: (spaceId: string) => void;
+  onSpaceDeleted?: (spaceId: string) => void;
   onNodeCreated?: (node: NodeDetailDto) => void;
   onNodeDeleted?: (nodeId: string, spaceId: string) => void;
   onSignedOut?: () => void;
@@ -350,6 +351,7 @@ export function WorkbenchLayout({
   rightPanel,
   children,
   onSpaceLeft,
+  onSpaceDeleted,
   onNodeCreated,
   onNodeDeleted,
   onSignedOut,
@@ -705,6 +707,15 @@ export function WorkbenchLayout({
       onSelectNode={handleSelectNode}
       onOpenCommandPalette={handleOpenCommandPalette}
       onSpaceLeft={onSpaceLeft}
+      onSpaceDeleted={(spaceId) => {
+        if (uncontrolledSpaceId === spaceId && controlledSpaceId === undefined) {
+          setUncontrolledSpaceId(null);
+        }
+        if (controlledNodeId === undefined && activeSpaceId === spaceId) {
+          setUncontrolledNodeId(null);
+        }
+        onSpaceDeleted?.(spaceId);
+      }}
       onNodeCreated={onNodeCreated}
       onNodeDeleted={(nodeId, spaceId) => {
         if (selectedNodeId === nodeId && controlledNodeId === undefined) {
@@ -718,6 +729,9 @@ export function WorkbenchLayout({
 
   return (
     <ThemeScope theme={theme}>
+      <a href="#merak-main-content" className="merak-skip-link">
+        Skip to main content
+      </a>
       <div data-slot="merak-workbench-shell" {...stylex.props(styles.shell)}>
         {isMobileDrawer ? (
           <Drawer side="left" open={drawerOpen} onOpenChange={setDrawerOpen}>
@@ -742,8 +756,8 @@ export function WorkbenchLayout({
           <div className="merak-nav-drawer">{sidebarNode}</div>
         )}
 
-        <div {...stylex.props(styles.contentColumn)}>
-          <header {...stylex.props(styles.header)}>
+        <div data-slot="merak-workbench-content" {...stylex.props(styles.contentColumn)}>
+          <header data-slot="merak-workbench-header" {...stylex.props(styles.header)}>
             <div {...stylex.props(styles.headerTitleGroup)}>
               <button
                 type="button"
@@ -810,8 +824,14 @@ export function WorkbenchLayout({
             onDismiss={realtime.dismissConflict}
           />
 
-          <div {...stylex.props(styles.bodyRow)}>
-            <main {...mainProps} className={mainClassName}>
+          <div data-slot="merak-workbench-body" {...stylex.props(styles.bodyRow)}>
+            <main
+              id="merak-main-content"
+              tabIndex={-1}
+              data-slot="merak-workbench-main"
+              {...mainProps}
+              className={mainClassName}
+            >
               <WorkspaceRealtimeContext.Provider value={realtimeContextValue}>
                 {activeView === "gallery" ? (
                   <MediaGalleryView
@@ -828,7 +848,11 @@ export function WorkbenchLayout({
                 )}
               </WorkspaceRealtimeContext.Provider>
             </main>
-            {activeView === "workspace" ? rightPanel : null}
+            {activeView === "workspace" && rightPanel ? (
+              <div data-slot="merak-workbench-right-panel" style={{ display: "contents" }}>
+                {rightPanel}
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

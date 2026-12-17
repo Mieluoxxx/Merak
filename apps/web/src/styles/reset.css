@@ -8,6 +8,14 @@
   scrollbar-color: var(--merak-scrollbar-thumb) var(--merak-scrollbar-track);
 }
 
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
 @media (pointer: coarse) {
   :root {
     --merak-target-size: 44px;
@@ -157,4 +165,67 @@
   ):is(:focus, :focus-visible),
 .excalidraw .buttonList label:focus-within {
   box-shadow: none !important;
+}
+
+/* Skip link: visually hidden until keyboard focus (WCAG 2.4.1 Bypass Blocks) */
+.merak-skip-link:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.merak-skip-link:focus-visible {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 9999;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: light-dark(#37352f, #f0efed);
+  color: light-dark(#ffffff, #191919);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+@media print {
+  :root {
+    color-scheme: light !important;
+  }
+
+  html,
+  body,
+  #root,
+  [data-slot="merak-workbench-shell"],
+  [data-slot="merak-workbench-content"],
+  [data-slot="merak-workbench-body"],
+  [data-slot="merak-workbench-main"] {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .merak-skip-link,
+  .merak-nav-drawer,
+  .merak-nav-drawer-sheet,
+  [data-slot="merak-sidebar"],
+  [data-slot="merak-workbench-header"],
+  [data-slot="merak-workbench-right-panel"],
+  [data-slot="merak-stale-conflict-banner"],
+  [data-slot="toast-region"],
+  .merak-toc,
+  .merak-comments-root {
+    display: none !important;
+  }
 }

@@ -60,13 +60,16 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Trash2,
   Users,
 } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { buildWorkspaceHref, isModifiedClick } from "../lib/preferences.js";
 import type { WorkbenchView } from "../features/agent/bridge.js";
 import {
   createNode,
   createSpace,
+  deleteSpace,
   updateSpace,
   workspaceQueryKeys,
 } from "../features/api/workspace-api.js";
@@ -86,6 +89,7 @@ export interface SidebarProps {
   onOpenCommandPalette?: () => void;
   onSpaceCreated?: (space: SpaceDto) => void;
   onSpaceLeft?: (spaceId: string) => void;
+  onSpaceDeleted?: (spaceId: string) => void;
   onNodeCreated?: (node: NodeDetailDto) => void;
   onNodeDeleted?: (nodeId: string, spaceId: string) => void;
   onSignedOut?: () => void;
@@ -362,6 +366,7 @@ const styles = stylex.create({
     fontWeight: 500,
     cursor: "pointer",
     textAlign: "left",
+    textDecoration: "none",
     transition: "background-color 150ms ease, color 150ms ease",
   },
   navButtonActive: {
@@ -414,6 +419,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenCommandPalette,
   onSpaceCreated,
   onSpaceLeft,
+  onSpaceDeleted,
   onNodeCreated,
   onNodeDeleted,
   onSignedOut,
@@ -438,6 +444,7 @@ export const Sidebar = memo(function Sidebar({
   const [createSpaceError, setCreateSpaceError] = useState<string | null>(null);
   const [shareSpaceId, setShareSpaceId] = useState<string | null>(null);
   const [makePrivateTarget, setMakePrivateTarget] = useState<SpaceDto | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SpaceDto | null>(null);
   const [renameTarget, setRenameTarget] = useState<SpaceDto | null>(null);
   const [renameSpaceName, setRenameSpaceName] = useState("");
   const [renameSpaceError, setRenameSpaceError] = useState<string | null>(null);
@@ -519,6 +526,38 @@ export const Sidebar = memo(function Sidebar({
     },
     onError: (err) => {
       setRenameSpaceError(err instanceof Error ? err.message : "Failed to rename project");
+    },
+  });
+
+  const deleteSpaceMutation = useMutation({
+    mutationFn: async (target: SpaceDto) => {
+      await deleteSpace(target.id);
+      return target;
+    },
+    onSuccess: async (deleted) => {
+      queryClient.setQueryData<SpaceDto[]>(workspaceQueryKeys.spaces(), (prev) =>
+        prev ? prev.filter((item) => item.id !== deleted.id) : prev,
+      );
+      queryClient.removeQueries({ queryKey: workspaceQueryKeys.tree(deleted.id) });
+      queryClient.removeQueries({ queryKey: workspaceQueryKeys.spaceMembers(deleted.id) });
+      queryClient.removeQueries({ queryKey: workspaceQueryKeys.spaceInvites(deleted.id) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.spaces() }),
+        queryClient.invalidateQueries({ queryKey: workspaceQueryKeys.adminInviteCodes() }),
+      ]);
+      setDeleteTarget(null);
+      if (shareSpaceId === deleted.id) setShareSpaceId(null);
+      if (makePrivateTarget?.id === deleted.id) setMakePrivateTarget(null);
+      if (renameTarget?.id === deleted.id) setRenameTarget(null);
+      if (onSpaceDeleted) {
+        onSpaceDeleted(deleted.id);
+      } else {
+        onSpaceLeft?.(deleted.id);
+      }
+      toast.success(`Deleted project "${deleted.name}"`);
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "Failed to delete project");
     },
   });
 
@@ -754,36 +793,49 @@ export const Sidebar = memo(function Sidebar({
                           </span>
                         </MenuItem>
                         {spaceItem.myRole === "owner" ? (
-                          <MenuItem
-                            value={`space-visibility:${spaceItem.id}`}
-                            onSelect={() => {
-                              if (
-                                spaceItem.visibility === "shared" &&
-                                spaceItem.memberCount > 1
-                              ) {
-                                setMakePrivateTarget(spaceItem);
-                                return;
-                              }
-                              updateSpaceVisibilityMutation.mutate({
-                                spaceId: spaceItem.id,
-                                visibility:
-                                  spaceItem.visibility === "shared" ? "private" : "shared",
-                              });
-                            }}
-                          >
-                            <MenuItemIcon>
-                              {spaceItem.visibility === "shared" ? (
-                                <Lock size={13} aria-hidden="true" />
-                              ) : (
-                                <Globe size={13} aria-hidden="true" />
-                              )}
-                            </MenuItemIcon>
-                            <span>
-                              {spaceItem.visibility === "shared"
-                                ? "Move to Private"
-                                : "Move to Shared"}
-                            </span>
-                          </MenuItem>
+                          <>
+                            <MenuItem
+                              value={`space-visibility:${spaceItem.id}`}
+                              onSelect={() => {
+                                if (
+                                  spaceItem.visibility === "shared" &&
+                                  spaceItem.memberCount > 1
+                                ) {
+                                  setMakePrivateTarget(spaceItem);
+                                  return;
+                                }
+                                updateSpaceVisibilityMutation.mutate({
+                                  spaceId: spaceItem.id,
+                                  visibility:
+                                    spaceItem.visibility === "shared" ? "private" : "shared",
+                                });
+                              }}
+                            >
+                              <MenuItemIcon>
+                                {spaceItem.visibility === "shared" ? (
+                                  <Lock size={13} aria-hidden="true" />
+                                ) : (
+                                  <Globe size={13} aria-hidden="true" />
+                                )}
+                              </MenuItemIcon>
+                              <span>
+                                {spaceItem.visibility === "shared"
+                                  ? "Move to Private"
+                                  : "Move to Shared"}
+                              </span>
+                            </MenuItem>
+                            <MenuSeparator />
+                            <MenuItem
+                              value={`space-delete:${spaceItem.id}`}
+                              destructive
+                              onSelect={() => setDeleteTarget(spaceItem)}
+                            >
+                              <MenuItemIcon>
+                                <Trash2 size={13} aria-hidden="true" />
+                              </MenuItemIcon>
+                              <span>Delete Project</span>
+                            </MenuItem>
+                          </>
                         ) : null}
                       </MenuContent>
                     </Menu>
@@ -843,42 +895,57 @@ export const Sidebar = memo(function Sidebar({
                 <span {...stylex.props(styles.sectionLabel)}>Workspace</span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onSelectView("gallery")}
+              <a
+                href={buildWorkspaceHref({ activeView: "gallery" })}
+                aria-current={activeView === "gallery" ? "page" : undefined}
+                onClick={(event) => {
+                  if (isModifiedClick(event)) return;
+                  event.preventDefault();
+                  onSelectView("gallery");
+                }}
                 {...stylex.props(
                   styles.navButton,
                   activeView === "gallery" && styles.navButtonActive,
                 )}
               >
-                <ImageIcon size={15} />
+                <ImageIcon size={15} aria-hidden="true" />
                 <span>Media Gallery</span>
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={() => onSelectView("mcp-tokens")}
+              <a
+                href={buildWorkspaceHref({ activeView: "mcp-tokens" })}
+                aria-current={activeView === "mcp-tokens" ? "page" : undefined}
+                onClick={(event) => {
+                  if (isModifiedClick(event)) return;
+                  event.preventDefault();
+                  onSelectView("mcp-tokens");
+                }}
                 {...stylex.props(
                   styles.navButton,
                   activeView === "mcp-tokens" && styles.navButtonActive,
                 )}
               >
-                <KeyRound size={15} />
+                <KeyRound size={15} aria-hidden="true" />
                 <span>MCP Tokens</span>
-              </button>
+              </a>
 
               {isAdmin ? (
-                <button
-                  type="button"
-                  onClick={() => onSelectView("admin")}
+                <a
+                  href={buildWorkspaceHref({ activeView: "admin" })}
+                  aria-current={activeView === "admin" ? "page" : undefined}
+                  onClick={(event) => {
+                    if (isModifiedClick(event)) return;
+                    event.preventDefault();
+                    onSelectView("admin");
+                  }}
                   {...stylex.props(
                     styles.navButton,
                     activeView === "admin" && styles.navButtonActive,
                   )}
                 >
-                  <ShieldCheck size={15} />
+                  <ShieldCheck size={15} aria-hidden="true" />
                   <span>Admin &amp; Backups</span>
-                </button>
+                </a>
               ) : null}
             </nav>
           </ScrollAreaContent>
@@ -937,6 +1004,44 @@ export const Sidebar = memo(function Sidebar({
               }}
             >
               Move to Private
+            </Button>
+          </Inline>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deleteSpaceMutation.isPending) {
+            setDeleteTarget(null);
+          }
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>Delete "{deleteTarget?.name}"?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This will permanently delete this project and all of its pages, whiteboards,
+            canvases, and artifacts
+            {deleteTarget && deleteTarget.visibility === "shared" && deleteTarget.memberCount > 1
+              ? `, and revoke access for ${deleteTarget.memberCount - 1} other ${
+                  deleteTarget.memberCount - 1 === 1 ? "collaborator" : "collaborators"
+                }`
+              : ""}
+            . This action cannot be undone.
+          </AlertDialogDescription>
+          <Inline justify="end" gap="sm" xstyle={styles.dialogFooter}>
+            <AlertDialogClose disabled={deleteSpaceMutation.isPending}>Cancel</AlertDialogClose>
+            <Button
+              type="button"
+              data-variant="destructive"
+              disabled={deleteSpaceMutation.isPending}
+              onClick={() => {
+                if (!deleteTarget) return;
+                deleteSpaceMutation.mutate(deleteTarget);
+              }}
+            >
+              {deleteSpaceMutation.isPending ? "Deleting..." : "Delete Project"}
             </Button>
           </Inline>
         </AlertDialogContent>

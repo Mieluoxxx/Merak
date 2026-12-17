@@ -9,7 +9,8 @@ import {
 } from "@blocknote/core";
 import { SyntaxHighlightingExtension } from "@blocknote/core/extensions";
 import { en as blockNoteEnLocale } from "@blocknote/core/locales";
-import { CollaborationExtension, type CollaborationUser } from "@blocknote/core/yjs";
+import { type CollaborationUser, withCollaboration } from "@blocknote/core/yjs";
+import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import {
   createReactBlockSpec,
   type DefaultReactSuggestionItem,
@@ -29,7 +30,6 @@ import {
   type AssetEditorProps,
   DEFAULT_NODE_APPEARANCE,
   extractCanvasText,
-  extractExcalidrawText,
   type NodeDetailDto,
   type NodeType,
 } from "@merak/shared";
@@ -136,7 +136,7 @@ import { MerakFilePanel } from "./MerakFilePanel.js";
 import { MerakSideMenu } from "./MerakSideMenu.js";
 import { parseCanvasContent } from "./canvasParser.js";
 import "./editors.css";
-import { countActiveExcalidrawElements, parseExcalidrawContent } from "./excalidrawHelpers.js";
+import { EmbeddedExcalidrawPreview } from "./EmbeddedExcalidrawPreview.js";
 import {
   HTML_ARTIFACT_SANDBOX,
   injectUiSdkIntoHtml,
@@ -597,30 +597,8 @@ function EmbeddedNodeView({ nodeId, height }: { nodeId: string; height: number }
             <p {...stylex.props(styles.excerptText)}>{extractDocExcerpt(resolved.content, 360)}</p>
           </div>
         );
-      case "excalidraw": {
-        const scene = parseExcalidrawContent(resolved.content);
-        const count = countActiveExcalidrawElements(scene);
-        const textPreview = extractExcalidrawText(resolved.content);
-        return (
-          <div {...stylex.props(styles.embedBody)}>
-            <Stack gap="sm">
-              <Inline gap="sm">
-                <Badge tone="accent">Excalidraw Whiteboard</Badge>
-                <Badge tone="neutral">
-                  {count} {count === 1 ? "element" : "elements"}
-                </Badge>
-              </Inline>
-              {textPreview ? (
-                <p {...stylex.props(styles.excerptText)}>{textPreview.slice(0, 240)}</p>
-              ) : (
-                <p {...stylex.props(styles.excerptText)}>
-                  Visual diagram ready — click Open to inspect or edit on the whiteboard.
-                </p>
-              )}
-            </Stack>
-          </div>
-        );
-      }
+      case "excalidraw":
+        return <EmbeddedExcalidrawPreview node={resolved} height={height} theme={theme} />;
       case "html":
         return <EmbeddedHtmlPreview node={resolved} height={height} theme={theme} />;
       case "canvas": {
@@ -1223,6 +1201,7 @@ function MarkdownEditorInner({
   }, []);
   const isHydratingRef = useRef(false);
   const isAutoConvertingMathRef = useRef(false);
+  const suppressMathAutoConvertRef = useRef(false);
   const hydratedNodeIdRef = useRef<string | null>(null);
   const lastEmittedMarkdownRef = useRef<string>(node.content);
   const editorScrollRef = useRef<HTMLDivElement>(null);
@@ -1243,34 +1222,71 @@ function MarkdownEditorInner({
     [],
   );
 
-  const collaborationExtension = useMemo(() => {
-    if (!collabProvider || !collabUser) return null;
-    return CollaborationExtension({
-      fragment: collabProvider.doc.getXmlFragment("document-store"),
-      provider: { awareness: collabProvider.awareness },
-      user: collabUser,
-      showCursorLabels: "always",
-      renderCursor: renderMerakCollabCursor,
-    });
-  }, [collabProvider, collabUser]);
-
   const editor = useCreateBlockNote(
-    {
-      schema: merakMarkdownSchema,
-      dropCursor: multiColumnDropCursor,
-      dictionary: {
-        ...blockNoteEnLocale,
-        multi_column: multiColumnLocales.en,
-      },
-      extensions: collaborationExtension
-        ? [syntaxHighlighting, collaborationExtension]
-        : [syntaxHighlighting],
-      uploadFile: async (file: File) => {
-        const media = await onUploadMediaRef.current(file);
-        return formatMediaUrl(media);
-      },
+    (() => {
+      const baseOptions = {
+        schema: merakMarkdownSchema,
+        dropCursor: multiColumnDropCursor,
+        dictionary: {
+          ...blockNoteEnLocale,
+          multi_column: multiColumnLocales.en,
+        },
+        extensions: [syntaxHighlighting],
+        uploadFile: async (file: File) => {
+          const media = await onUploadMediaRef.current(file);
+          return formatMediaUrl(media);
+        },
+      };
+
+      if (!collabProvider || !collabUser) {
+        return baseOptions;
+      }
+
+      return withCollaboration({
+        ...baseOptions,
+        collaboration: {
+          fragment: collabProvider.doc.getXmlFragment("document-store"),
+          provider: { awareness: collabProvider.awareness },
+          user: collabUser,
+          showCursorLabels: "always",
+          renderCursor: renderMerakCollabCursor,
+        },
+      });
+    })(),
+    [collabProvider, collabUser],
+  );
+
+  const replaceBlocksWithoutHistory = useCallback(
+    (nextBlocks: MerakPartialBlock[]) => {
+      const existingBlocks = editor.document;
+      editor.transact((tr) => {
+        tr.setMeta("addToHistory", false);
+        editor.replaceBlocks(existingBlocks, nextBlocks);
+      });
+      if (collabProvider) {
+        yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.clear();
+      }
     },
-    [collaborationExtension],
+    [collabProvider, editor],
+  );
+
+  const runEditorUndoRedo = useCallback(
+    (direction: "undo" | "redo") => {
+      if (effectiveReadOnly) return;
+      suppressMathAutoConvertRef.current = true;
+      try {
+        if (direction === "undo") {
+          editor.undo();
+        } else {
+          editor.redo();
+        }
+      } finally {
+        queueMicrotask(() => {
+          suppressMathAutoConvertRef.current = false;
+        });
+      }
+    },
+    [editor, effectiveReadOnly],
   );
 
   const syncTocHeadingsImmediate = useCallback(() => {
@@ -1387,7 +1403,7 @@ function MarkdownEditorInner({
         const baselineMarkdown = seedContent ?? nodeContentRef.current;
         const seedFn = () => {
           const nextBlocks = parseMerakMarkdownToBlocks(editor, baselineMarkdown);
-          editor.replaceBlocks(editor.document, nextBlocks);
+          replaceBlocksWithoutHistory(nextBlocks);
           lastEmittedMarkdownRef.current = baselineMarkdown;
         };
         try {
@@ -1439,6 +1455,7 @@ function MarkdownEditorInner({
     editor,
     emitCommittedProjection,
     flushScheduledProjection,
+    replaceBlocksWithoutHistory,
     scheduleCommittedProjection,
     syncTocHeadings,
     syncTocHeadingsImmediate,
@@ -1458,7 +1475,7 @@ function MarkdownEditorInner({
     isHydratingRef.current = true;
     try {
       const nextBlocks = parseMerakMarkdownToBlocks(editor, node.content);
-      editor.replaceBlocks(editor.document, nextBlocks);
+      replaceBlocksWithoutHistory(nextBlocks);
       lastEmittedMarkdownRef.current = node.content;
       syncTocHeadings();
     } finally {
@@ -1466,7 +1483,7 @@ function MarkdownEditorInner({
         isHydratingRef.current = false;
       });
     }
-  }, [collabProvider, editor, node.id, node.content, syncTocHeadings]);
+  }, [collabProvider, editor, node.id, node.content, replaceBlocksWithoutHistory, syncTocHeadings]);
 
   const handleEditorChange = useCallback(() => {
     if (isHydratingRef.current || collabProvider?.applyingRemote) {
@@ -1475,7 +1492,11 @@ function MarkdownEditorInner({
     }
     if (effectiveReadOnly) return;
 
-    if (!isAutoConvertingMathRef.current) {
+    const isYjsUndoRedo = collabProvider
+      ? Boolean(ySyncPluginKey.getState(editor.prosemirrorState)?.isUndoRedoOperation)
+      : false;
+
+    if (!isAutoConvertingMathRef.current && !suppressMathAutoConvertRef.current && !isYjsUndoRedo) {
       const cursor = editor.getTextCursorPosition();
       const cursorBlock = cursor?.block;
       if (
@@ -1824,7 +1845,7 @@ function MarkdownEditorInner({
 
   const handleEditorKeyDownCapture = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (readOnly || event.nativeEvent.isComposing) return;
+      if (event.nativeEvent.isComposing) return;
       const target = event.target as HTMLElement | null;
       if (
         target?.closest(
@@ -1834,7 +1855,25 @@ function MarkdownEditorInner({
         return;
       }
 
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
+      const mod = event.metaKey || event.ctrlKey;
+      const lowerKey = event.key.toLowerCase();
+      const isLatinKey = /^[a-z]$/.test(lowerKey);
+      const isUndoKey = lowerKey === "z" || (!isLatinKey && event.code === "KeyZ");
+      const isRedoYKey = lowerKey === "y" || (!isLatinKey && event.code === "KeyY");
+
+      if (mod && !event.altKey && (isUndoKey || (isRedoYKey && !event.shiftKey))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!effectiveReadOnly) {
+          const isRedo = (isUndoKey && event.shiftKey) || isRedoYKey;
+          runEditorUndoRedo(isRedo ? "redo" : "undo");
+        }
+        return;
+      }
+
+      if (readOnly) return;
+
+      if (mod && event.shiftKey && lowerKey === "m") {
         const blockId = editor.getTextCursorPosition()?.block?.id;
         if (blockId) {
           event.preventDefault();
@@ -1858,8 +1897,38 @@ function MarkdownEditorInner({
         props: { latex: "" },
       });
     },
-    [editor, handleRequestCommentBlock, readOnly],
+    [editor, effectiveReadOnly, handleRequestCommentBlock, readOnly, runEditorUndoRedo],
   );
+
+  // Route browser/system historyUndo & historyRedo (e.g. macOS Edit menu, Safari/iOS undo)
+  // through BlockNote/Yjs undo instead of native contenteditable DOM mutations.
+  useEffect(() => {
+    const scrollEl = editorScrollRef.current;
+    if (!scrollEl) return;
+    const handleBeforeInput = (event: InputEvent) => {
+      if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        !target?.closest(".ProseMirror") ||
+        target.closest(
+          'input, textarea, [data-merak-comments="true"], [data-merak-equation-popover="true"], [data-merak-code-lang-popover="true"]',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (!effectiveReadOnly) {
+        runEditorUndoRedo(event.inputType === "historyRedo" ? "redo" : "undo");
+      }
+    };
+    scrollEl.addEventListener("beforeinput", handleBeforeInput, true);
+    return () => {
+      scrollEl.removeEventListener("beforeinput", handleBeforeInput, true);
+    };
+  }, [effectiveReadOnly, runEditorUndoRedo]);
 
   const handleSave = useCallback(async () => {
     if (!onSaveRef.current || effectiveReadOnly) return;
@@ -2138,6 +2207,7 @@ function MarkdownEditorInner({
         editor.removeBlocks(ids);
       }
       selectionControlRef.current.clearSelection();
+      editor.focus();
     },
     [editor, readOnly],
   );

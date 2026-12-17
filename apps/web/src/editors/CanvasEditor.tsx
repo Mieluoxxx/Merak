@@ -117,7 +117,12 @@ interface CanvasEditorContextValue {
   selectedNodeCount: number;
   activatedNodeId: string | null;
   setActivatedNodeId: (id: string | null) => void;
-  updateNodeData: (nodeId: string, updater: (node: MerakFlowNode) => MerakFlowNode) => void;
+  updateNodeData: (
+    nodeId: string,
+    updater: (node: MerakFlowNode) => MerakFlowNode,
+    options?: { coalesceHistory?: boolean },
+  ) => void;
+  flushHistorySnapshot: () => void;
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onUngroupNode: (nodeId: string) => void;
@@ -131,6 +136,7 @@ const CanvasEditorContext = createContext<CanvasEditorContextValue>({
   activatedNodeId: null,
   setActivatedNodeId: () => {},
   updateNodeData: () => {},
+  flushHistorySnapshot: () => {},
   onDuplicateNode: () => {},
   onDeleteNode: () => {},
   onUngroupNode: () => {},
@@ -448,6 +454,7 @@ function CanvasTextNodeComponent({ id, data, selected }: NodeProps<MerakFlowNode
     readOnly,
     selectedNodeCount,
     updateNodeData,
+    flushHistorySnapshot,
     onDuplicateNode,
     onDeleteNode,
   } = useContext(CanvasEditorContext);
@@ -515,21 +522,29 @@ function CanvasTextNodeComponent({ id, data, selected }: NodeProps<MerakFlowNode
             ref={textareaRef}
             value={textData.text}
             placeholder="Write a note..."
-            onBlur={() => setIsEditing(false)}
+            onBlur={() => {
+              flushHistorySnapshot();
+              setIsEditing(false);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.stopPropagation();
+                flushHistorySnapshot();
                 setIsEditing(false);
               }
             }}
             onValueChange={(nextText) => {
-              updateNodeData(id, (node) => ({
-                ...node,
-                data: {
-                  ...(node.data as CanvasTextFlowData),
-                  text: nextText,
-                },
-              }));
+              updateNodeData(
+                id,
+                (node) => ({
+                  ...node,
+                  data: {
+                    ...(node.data as CanvasTextFlowData),
+                    text: nextText,
+                  },
+                }),
+                { coalesceHistory: true },
+              );
             }}
             {...stylex.props(styles.textarea)}
           />
@@ -553,6 +568,7 @@ function CanvasGroupNodeComponent({ id, data, selected }: NodeProps<MerakFlowNod
     readOnly,
     selectedNodeCount,
     updateNodeData,
+    flushHistorySnapshot,
     onUngroupNode,
     onDuplicateNode,
     onDeleteNode,
@@ -591,14 +607,19 @@ function CanvasGroupNodeComponent({ id, data, selected }: NodeProps<MerakFlowNod
           value={groupData.label ?? ""}
           readOnly={readOnly}
           placeholder="Group label"
+          onBlur={() => flushHistorySnapshot()}
           onValueChange={(nextLabel) => {
-            updateNodeData(id, (node) => ({
-              ...node,
-              data: {
-                ...(node.data as CanvasGroupFlowData),
-                label: nextLabel,
-              },
-            }));
+            updateNodeData(
+              id,
+              (node) => ({
+                ...node,
+                data: {
+                  ...(node.data as CanvasGroupFlowData),
+                  label: nextLabel,
+                },
+              }),
+              { coalesceHistory: true },
+            );
           }}
           {...stylex.props(styles.groupLabelInput)}
         />
@@ -989,6 +1010,8 @@ function CanvasEditorInner({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isPointerInsideRef = useRef(false);
   const isNodeDraggingRef = useRef(false);
+  const isNodeResizingRef = useRef(false);
+  const debouncedHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
@@ -1016,10 +1039,47 @@ function CanvasEditorInner({
     });
   }, []);
 
+  const flushDebouncedHistory = useCallback(() => {
+    if (debouncedHistoryTimerRef.current !== null) {
+      clearTimeout(debouncedHistoryTimerRef.current);
+      debouncedHistoryTimerRef.current = null;
+    }
+    if (readOnly) return;
+    if (lastSerializedRef.current !== historyRef.current.present) {
+      historyRef.current = pushCanvasHistory(historyRef.current, lastSerializedRef.current);
+      syncHistoryMeta(historyRef.current);
+    }
+  }, [readOnly, syncHistoryMeta]);
+
+  const scheduleDebouncedHistory = useCallback(() => {
+    if (debouncedHistoryTimerRef.current !== null) {
+      clearTimeout(debouncedHistoryTimerRef.current);
+    }
+    debouncedHistoryTimerRef.current = setTimeout(() => {
+      debouncedHistoryTimerRef.current = null;
+      flushDebouncedHistory();
+    }, 600);
+  }, [flushDebouncedHistory]);
+
+  useEffect(() => {
+    return () => {
+      if (debouncedHistoryTimerRef.current !== null) {
+        clearTimeout(debouncedHistoryTimerRef.current);
+        debouncedHistoryTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Re-hydrate when switching to a different canvas node.
   useEffect(() => {
     if (lastNodeIdRef.current !== node.id) {
       lastNodeIdRef.current = node.id;
+      if (debouncedHistoryTimerRef.current !== null) {
+        clearTimeout(debouncedHistoryTimerRef.current);
+        debouncedHistoryTimerRef.current = null;
+      }
+      isNodeDraggingRef.current = false;
+      isNodeResizingRef.current = false;
       const parsed = parseCanvasContent(node.content);
       const nextFlow = canvasDocumentToFlow(parsed);
       const serialized = JSON.stringify(parsed, null, 2);
@@ -1044,6 +1104,9 @@ function CanvasEditorInner({
       if (readOnly) return;
       const serialized = JSON.stringify(flowToCanvasDocument(nextNodes, nextEdges), null, 2);
       if (serialized !== lastSerializedRef.current) {
+        if (recordHistory) {
+          flushDebouncedHistory();
+        }
         lastSerializedRef.current = serialized;
         onChangeRef.current(serialized);
         if (recordHistory) {
@@ -1052,7 +1115,7 @@ function CanvasEditorInner({
         }
       }
     },
-    [readOnly, syncHistoryMeta],
+    [flushDebouncedHistory, readOnly, syncHistoryMeta],
   );
 
   const commitCanvasState = useCallback(
@@ -1088,32 +1151,62 @@ function CanvasEditorInner({
   );
 
   const handleUndo = useCallback(() => {
-    if (readOnly || historyRef.current.past.length === 0) return;
+    if (readOnly) return;
+    flushDebouncedHistory();
+    if (historyRef.current.past.length === 0) return;
     historyRef.current = undoCanvasHistory(historyRef.current);
     syncHistoryMeta(historyRef.current);
     applyHistorySnapshot(historyRef.current.present);
-  }, [applyHistorySnapshot, readOnly, syncHistoryMeta]);
+  }, [applyHistorySnapshot, flushDebouncedHistory, readOnly, syncHistoryMeta]);
 
   const handleRedo = useCallback(() => {
-    if (readOnly || historyRef.current.future.length === 0) return;
+    if (readOnly) return;
+    flushDebouncedHistory();
+    if (historyRef.current.future.length === 0) return;
     historyRef.current = redoCanvasHistory(historyRef.current);
     syncHistoryMeta(historyRef.current);
     applyHistorySnapshot(historyRef.current.present);
-  }, [applyHistorySnapshot, readOnly, syncHistoryMeta]);
+  }, [applyHistorySnapshot, flushDebouncedHistory, readOnly, syncHistoryMeta]);
 
   const handleNodesChange: OnNodesChange<MerakFlowNode> = useCallback(
     (changes) => {
+      let resizeEnded = false;
+      for (const change of changes) {
+        if (change.type === "dimensions") {
+          if (change.resizing === true) {
+            if (!isNodeResizingRef.current) {
+              flushDebouncedHistory();
+            }
+            isNodeResizingRef.current = true;
+          } else if (change.resizing === false && isNodeResizingRef.current) {
+            isNodeResizingRef.current = false;
+            resizeEnded = true;
+          }
+        }
+      }
       const nextNodes = changes.applyTo(nodesRef.current);
       nodesRef.current = nextNodes;
       setNodes(nextNodes);
-      emitCanvasIfChanged(nextNodes, edgesRef.current, !isNodeDraggingRef.current);
+      const suppressHistory = isNodeDraggingRef.current || isNodeResizingRef.current;
+      emitCanvasIfChanged(nextNodes, edgesRef.current, !suppressHistory);
+      if (resizeEnded && !readOnly) {
+        const serialized = JSON.stringify(
+          flowToCanvasDocument(nextNodes, edgesRef.current),
+          null,
+          2,
+        );
+        lastSerializedRef.current = serialized;
+        historyRef.current = pushCanvasHistory(historyRef.current, serialized);
+        syncHistoryMeta(historyRef.current);
+      }
     },
-    [emitCanvasIfChanged],
+    [emitCanvasIfChanged, flushDebouncedHistory, readOnly, syncHistoryMeta],
   );
 
   const handleNodeDragStart = useCallback(() => {
+    flushDebouncedHistory();
     isNodeDraggingRef.current = true;
-  }, []);
+  }, [flushDebouncedHistory]);
 
   const handleNodeDragStop = useCallback(() => {
     if (!isNodeDraggingRef.current || readOnly) return;
@@ -1158,15 +1251,24 @@ function CanvasEditorInner({
   );
 
   const updateNodeData = useCallback(
-    (targetId: string, updater: (node: MerakFlowNode) => MerakFlowNode) => {
+    (
+      targetId: string,
+      updater: (node: MerakFlowNode) => MerakFlowNode,
+      options?: { coalesceHistory?: boolean },
+    ) => {
       const nextNodes = nodesRef.current.map((item) =>
         item.id === targetId ? updater(item) : item,
       );
       nodesRef.current = nextNodes;
       setNodes(nextNodes);
-      emitCanvasIfChanged(nextNodes, edgesRef.current);
+      if (options?.coalesceHistory) {
+        emitCanvasIfChanged(nextNodes, edgesRef.current, false);
+        scheduleDebouncedHistory();
+      } else {
+        emitCanvasIfChanged(nextNodes, edgesRef.current);
+      }
     },
-    [emitCanvasIfChanged],
+    [emitCanvasIfChanged, scheduleDebouncedHistory],
   );
 
   const appendNode = useCallback(
@@ -1426,9 +1528,41 @@ function CanvasEditorInner({
   // Space temporary pan + canvas keyboard shortcuts.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isTextInputElement(event.target)) return;
+      if (event.isComposing || isTextInputElement(event.target)) return;
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      const isLatinKey = /^[a-z]$/.test(key);
+      const isUndoKey = key === "z" || (!isLatinKey && event.code === "KeyZ");
+      const isRedoYKey = key === "y" || (!isLatinKey && event.code === "KeyY");
+
+      const activeEl = document.activeElement;
+      const hasOpenModal = Boolean(
+        document.querySelector(
+          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], dialog[open]',
+        ),
+      );
       const activeInside =
-        sectionRef.current?.contains(document.activeElement) || isPointerInsideRef.current;
+        sectionRef.current?.contains(activeEl) || isPointerInsideRef.current;
+      const canHandleGlobalUndoRedo =
+        !hasOpenModal &&
+        (activeInside ||
+          activeEl === null ||
+          activeEl === document.body ||
+          activeEl === document.documentElement);
+
+      if (mod && !event.altKey && !readOnly && canHandleGlobalUndoRedo) {
+        if (isUndoKey && !event.shiftKey) {
+          event.preventDefault();
+          handleUndo();
+          return;
+        }
+        if ((isUndoKey && event.shiftKey) || (isRedoYKey && !event.shiftKey)) {
+          event.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
+
       if (!activeInside) return;
 
       if (event.code === "Space" && !event.repeat) {
@@ -1446,9 +1580,6 @@ function CanvasEditorInner({
         setNodes(cleared);
         return;
       }
-
-      const mod = event.metaKey || event.ctrlKey;
-      const key = event.key.toLowerCase();
 
       if (!mod && !event.altKey) {
         if (key === "v") {
@@ -1472,13 +1603,7 @@ function CanvasEditorInner({
 
       if (!mod || readOnly) return;
 
-      if (key === "z" && !event.shiftKey) {
-        event.preventDefault();
-        handleUndo();
-      } else if ((key === "z" && event.shiftKey) || key === "y") {
-        event.preventDefault();
-        handleRedo();
-      } else if (key === "a") {
+      if (key === "a") {
         event.preventDefault();
         const allSelected = nodesRef.current.map((n) => ({ ...n, selected: true }));
         nodesRef.current = allSelected;
@@ -1632,6 +1757,7 @@ function CanvasEditorInner({
       activatedNodeId,
       setActivatedNodeId,
       updateNodeData,
+      flushHistorySnapshot: flushDebouncedHistory,
       onDuplicateNode: handleDuplicateSingle,
       onDeleteNode: handleDeleteSingle,
       onUngroupNode: handleUngroupNode,
@@ -1643,6 +1769,7 @@ function CanvasEditorInner({
       selectedIds.length,
       activatedNodeId,
       updateNodeData,
+      flushDebouncedHistory,
       handleDuplicateSingle,
       handleDeleteSingle,
       handleUngroupNode,
