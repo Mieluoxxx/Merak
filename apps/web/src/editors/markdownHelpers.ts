@@ -302,7 +302,18 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
     }
 
     if (mathBuffer !== null) {
-      if (line.trim() === "$$") {
+      const trimmedMathLine = line.trim();
+      if (trimmedMathLine === "$$") {
+        segments.push({
+          kind: "equation",
+          latex: mathBuffer.join("\n").trim(),
+        });
+        mathBuffer = null;
+      } else if (trimmedMathLine.endsWith("$$") && !trimmedMathLine.endsWith("\\$$")) {
+        const beforeClose = trimmedMathLine.slice(0, -2).trimEnd();
+        if (beforeClose.length > 0) {
+          mathBuffer.push(beforeClose);
+        }
         segments.push({
           kind: "equation",
           latex: mathBuffer.join("\n").trim(),
@@ -348,6 +359,13 @@ export function splitMarkdownWithDirectives(markdown: string): MarkdownSegment[]
           kind: "equation",
           latex: singleLineMath[1].trim(),
         });
+        continue;
+      }
+
+      if (trimmed.startsWith("$$") && !trimmed.slice(2).includes("$$")) {
+        flushBuffer();
+        const firstLine = trimmed.slice(2).trim();
+        mathBuffer = firstLine.length > 0 ? [firstLine] : [];
         continue;
       }
 

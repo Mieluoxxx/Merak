@@ -169,10 +169,13 @@ import {
   splitMarkdownWithDirectives,
 } from "./markdownHelpers.js";
 import {
+  convertKatexHtmlToMerakEquations,
   extractInlineMathPlaceholders,
   findInlineMathMatchInText,
   formatBlockEquationMarkdown,
+  hasMerakRichMarkdownSyntax,
   hydrateInlineEquationPlaceholders,
+  normalizeLatexDelimitersInMarkdown,
   replaceInlineEquationsWithPlaceholders,
   restoreInlineMathInMarkdown,
 } from "./mathHelpers.js";
@@ -1266,6 +1269,9 @@ function MarkdownEditorInner({
   const isHydratingRef = useRef(false);
   const isAutoConvertingMathRef = useRef(false);
   const suppressMathAutoConvertRef = useRef(false);
+  const undoCaptureStartAtRef = useRef(0);
+  const lastEditKindRef = useRef<"insert" | "delete" | "other" | null>(null);
+  const userHasEditedRef = useRef(false);
   const hydratedNodeIdRef = useRef<string | null>(null);
   const lastEmittedMarkdownRef = useRef<string>(node.content);
   const editorScrollRef = useRef<HTMLDivElement>(null);
@@ -1322,6 +1328,14 @@ function MarkdownEditorInner({
     [collabProvider, collabUser],
   );
 
+  const stopUndoCapturing = useCallback(() => {
+    undoCaptureStartAtRef.current = 0;
+    lastEditKindRef.current = null;
+    if (collabProvider) {
+      yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
+    }
+  }, [collabProvider, editor]);
+
   const replaceBlocksWithoutHistory = useCallback(
     (nextBlocks: MerakPartialBlock[]) => {
       const existingBlocks = editor.document;
@@ -1332,6 +1346,8 @@ function MarkdownEditorInner({
       if (collabProvider) {
         yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.clear();
       }
+      undoCaptureStartAtRef.current = 0;
+      lastEditKindRef.current = null;
     },
     [collabProvider, editor],
   );
@@ -1339,7 +1355,36 @@ function MarkdownEditorInner({
   const runEditorUndoRedo = useCallback(
     (direction: "undo" | "redo") => {
       if (effectiveReadOnly) return;
+
+      // Flush pending DOM mutations (e.g. rapid typing or just-finished IME composition)
+      // into ProseMirror/Yjs before executing undo/redo.
+      const pmView = editor.prosemirrorView as unknown as {
+        domObserver?: { flush?: () => void };
+      };
+      pmView.domObserver?.flush?.();
+
+      stopUndoCapturing();
       suppressMathAutoConvertRef.current = true;
+
+      // Work around y-prosemirror + yjs timing bug where `stack-item-popped` fires AFTER
+      // `binding._typeChanged`, causing cursor restoration to lag by one undo/redo step.
+      const ySyncState = collabProvider
+        ? (ySyncPluginKey.getState(editor.prosemirrorState) as
+            | { binding?: { beforeTransactionSelection: unknown } }
+            | undefined)
+        : undefined;
+      const yUndoState = collabProvider
+        ? yUndoPluginKey.getState(editor.prosemirrorState)
+        : undefined;
+      const um = yUndoState?.undoManager;
+      const binding = ySyncState?.binding;
+
+      if (um && binding) {
+        const stack = direction === "undo" ? um.undoStack : um.redoStack;
+        const nextItem = stack.length > 0 ? stack[stack.length - 1] : null;
+        binding.beforeTransactionSelection = nextItem?.meta.get(binding) ?? null;
+      }
+
       try {
         if (direction === "undo") {
           editor.undo();
@@ -1347,12 +1392,18 @@ function MarkdownEditorInner({
           editor.redo();
         }
       } finally {
+        if (binding) {
+          binding.beforeTransactionSelection = null;
+        }
+        if (!editor.isFocused()) {
+          editor.focus();
+        }
         queueMicrotask(() => {
           suppressMathAutoConvertRef.current = false;
         });
       }
     },
-    [editor, effectiveReadOnly],
+    [collabProvider, editor, effectiveReadOnly, stopUndoCapturing],
   );
 
   const syncTocHeadingsImmediate = useCallback(() => {
@@ -1491,6 +1542,11 @@ function MarkdownEditorInner({
       onSynced: (info) => {
         setIsCollabSynced(true);
         syncTocHeadingsImmediate();
+        if (!info.hadPendingOffline && !userHasEditedRef.current) {
+          yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.clear();
+          undoCaptureStartAtRef.current = 0;
+          lastEditKindRef.current = null;
+        }
         const writable = !readOnlyRef.current && !info.isLocked && info.role !== "viewer";
         if (info.hadPendingOffline && writable) {
           pendingLocalProjectionRef.current = true;
@@ -1557,6 +1613,7 @@ function MarkdownEditorInner({
       return;
     }
     if (effectiveReadOnly) return;
+    userHasEditedRef.current = true;
 
     const isYjsUndoRedo = collabProvider
       ? Boolean(ySyncPluginKey.getState(editor.prosemirrorState)?.isUndoRedoOperation)
@@ -1605,6 +1662,7 @@ function MarkdownEditorInner({
         }
 
         if (converted) {
+          stopUndoCapturing();
           isAutoConvertingMathRef.current = true;
           try {
             editor.updateBlock(cursorBlock.id, {
@@ -1612,6 +1670,7 @@ function MarkdownEditorInner({
             });
             queueMicrotask(() => {
               isAutoConvertingMathRef.current = false;
+              stopUndoCapturing();
               try {
                 editor.setTextCursorPosition(cursorBlock.id, "end");
                 editor.focus();
@@ -1641,7 +1700,7 @@ function MarkdownEditorInner({
       onEditActivityRef.current?.();
       onChangeRef.current(nextMarkdown);
     }
-  }, [collabProvider, editor, effectiveReadOnly, syncTocHeadings]);
+  }, [collabProvider, editor, effectiveReadOnly, stopUndoCapturing, syncTocHeadings]);
 
   const insertAndUploadImageFiles = useCallback(
     async (files: readonly File[]) => {
@@ -1828,6 +1887,38 @@ function MarkdownEditorInner({
       }
 
       const rawPlainText = event.clipboardData?.getData("text/plain") ?? "";
+      const rawHtml = event.clipboardData?.getData("text/html") ?? "";
+
+      const insertPastedBlocks = (blocksToInsert: MerakPartialBlock[]) => {
+        if (blocksToInsert.length === 0) return;
+        const anchor = cursorBlock ?? editor.document.at(-1);
+        if (!anchor) return;
+        stopUndoCapturing();
+        let inserted: ReturnType<typeof editor.insertBlocks>;
+        if (
+          anchor.type === "paragraph" &&
+          extractBlockPlainText(anchor).trim() === "" &&
+          (!anchor.children || anchor.children.length === 0)
+        ) {
+          const result = editor.replaceBlocks([anchor.id], blocksToInsert);
+          inserted = result.insertedBlocks;
+        } else {
+          inserted = editor.insertBlocks(blocksToInsert, anchor.id, "after");
+        }
+        queueMicrotask(() => {
+          stopUndoCapturing();
+          const lastInserted = inserted[inserted.length - 1];
+          if (lastInserted) {
+            try {
+              editor.setTextCursorPosition(lastInserted.id, "end");
+              editor.focus();
+            } catch {
+              editor.focus();
+            }
+          }
+        });
+      };
+
       const cachedBlocks = getMerakBlockClipboard();
       if (
         cachedBlocks &&
@@ -1837,31 +1928,7 @@ function MarkdownEditorInner({
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
-        const anchor = cursorBlock ?? editor.document.at(-1);
-        if (!anchor) return;
-        const clones = cloneBlocksForDuplicate(cachedBlocks.blocks) as MerakPartialBlock[];
-        let inserted: ReturnType<typeof editor.insertBlocks>;
-        if (
-          anchor.type === "paragraph" &&
-          extractBlockPlainText(anchor).trim() === "" &&
-          (!anchor.children || anchor.children.length === 0)
-        ) {
-          const result = editor.replaceBlocks([anchor.id], clones);
-          inserted = result.insertedBlocks;
-        } else {
-          inserted = editor.insertBlocks(clones, anchor.id, "after");
-        }
-        const lastInserted = inserted[inserted.length - 1];
-        if (lastInserted) {
-          queueMicrotask(() => {
-            try {
-              editor.setTextCursorPosition(lastInserted.id, "end");
-              editor.focus();
-            } catch {
-              editor.focus();
-            }
-          });
-        }
+        insertPastedBlocks(cloneBlocksForDuplicate(cachedBlocks.blocks) as MerakPartialBlock[]);
         return;
       }
 
@@ -1870,19 +1937,48 @@ function MarkdownEditorInner({
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
-        const anchor = cursorBlock ?? editor.document.at(-1);
-        if (!anchor) return;
         const filename = plainText.split("/").pop()?.split(/[?#]/)[0] || "image";
         const imageBlock: MerakPartialBlock = {
           type: "image",
           props: { url: plainText, name: filename, caption: "" },
         };
-        if (anchor.type === "paragraph" && extractBlockPlainText(anchor).trim() === "") {
-          editor.updateBlock(anchor.id, imageBlock);
-        } else {
-          editor.insertBlocks([imageBlock], anchor.id, "after");
+        insertPastedBlocks([imageBlock]);
+        return;
+      }
+
+      // Preserve KaTeX equations when pasting rendered HTML copied from ChatGPT/DeepSeek/Wikipedia/Notion.
+      if (rawHtml && rawHtml.includes("application/x-tex")) {
+        const convertedHtml = convertKatexHtmlToMerakEquations(rawHtml);
+        if (convertedHtml) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          stopUndoCapturing();
+          editor.pasteHTML(convertedHtml);
+          queueMicrotask(() => {
+            stopUndoCapturing();
+          });
+          return;
         }
       }
+
+      // Parse pasted Markdown containing LaTeX math ($$...$$, $...$, \[...\], \(...\)) or Merak directives
+      // through Merak's math-safe parser so CommonMark never strips underscores inside formulas.
+      if (!rawHtml && rawPlainText && hasMerakRichMarkdownSyntax(rawPlainText)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const normalized = normalizeLatexDelimitersInMarkdown(rawPlainText);
+        const parsedBlocks = parseMerakMarkdownToBlocks(editor, normalized);
+        insertPastedBlocks(parsedBlocks);
+        return;
+      }
+
+      // Isolate standard BlockNote pastes as their own undo step.
+      stopUndoCapturing();
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
     };
 
     const handleNativeDrop = (event: DragEvent) => {
@@ -1904,7 +2000,7 @@ function MarkdownEditorInner({
       scrollEl.removeEventListener("paste", handleNativePaste, { capture: true });
       scrollEl.removeEventListener("drop", handleNativeDrop, { capture: true });
     };
-  }, [editor, insertAndUploadImageFiles, readOnly]);
+  }, [editor, insertAndUploadImageFiles, readOnly, stopUndoCapturing]);
 
   const handleEditorClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
@@ -2014,6 +2110,60 @@ function MarkdownEditorInner({
 
       if (readOnly) return;
 
+      // Create natural undo boundaries in Y.UndoManager (which otherwise merges all continuous
+      // typing, Enter, Backspace, and cursor jumps as long as gaps are < 500ms).
+      if (collabProvider) {
+        if (
+          event.key === "Enter" ||
+          event.key === "ArrowUp" ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "Home" ||
+          event.key === "End" ||
+          event.key === "PageUp" ||
+          event.key === "PageDown"
+        ) {
+          stopUndoCapturing();
+        } else if (event.key === "Backspace" || event.key === "Delete") {
+          if (lastEditKindRef.current !== "delete") {
+            stopUndoCapturing();
+          }
+          lastEditKindRef.current = "delete";
+          if (undoCaptureStartAtRef.current === 0) {
+            undoCaptureStartAtRef.current = Date.now();
+          } else if (Date.now() - undoCaptureStartAtRef.current >= 2_500) {
+            stopUndoCapturing();
+            lastEditKindRef.current = "delete";
+            undoCaptureStartAtRef.current = Date.now();
+          }
+        } else if (!mod && !event.altKey && event.key.length === 1) {
+          if (lastEditKindRef.current === "delete") {
+            stopUndoCapturing();
+          }
+          const now = Date.now();
+          if (undoCaptureStartAtRef.current > 0 && now - undoCaptureStartAtRef.current >= 2_500) {
+            stopUndoCapturing();
+          }
+          if (undoCaptureStartAtRef.current === 0) {
+            undoCaptureStartAtRef.current = now;
+          }
+          lastEditKindRef.current = "insert";
+          if (
+            event.key === "." ||
+            event.key === "!" ||
+            event.key === "?" ||
+            event.key === "。" ||
+            event.key === "！" ||
+            event.key === "？"
+          ) {
+            queueMicrotask(() => {
+              stopUndoCapturing();
+            });
+          }
+        }
+      }
+
       if (mod && event.shiftKey && lowerKey === "m") {
         const blockId = editor.getTextCursorPosition()?.block?.id;
         if (blockId) {
@@ -2032,14 +2182,103 @@ function MarkdownEditorInner({
 
       event.preventDefault();
       event.stopPropagation();
+      stopUndoCapturing();
       markBlockEquationAutoOpen(block.id);
       editor.updateBlock(block.id, {
         type: "merakBlockEquation",
         props: { latex: "" },
       });
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
     },
-    [editor, effectiveReadOnly, handleRequestCommentBlock, readOnly, runEditorUndoRedo],
+    [collabProvider, editor, effectiveReadOnly, handleRequestCommentBlock, readOnly, runEditorUndoRedo, stopUndoCapturing],
   );
+
+  // Split Y.UndoManager capture groups on pointer clicks (cursor repositioning) and IME boundaries.
+  useEffect(() => {
+    const scrollEl = editorScrollRef.current;
+    if (!scrollEl || !collabProvider) return;
+    const handlePointerDown = () => {
+      stopUndoCapturing();
+    };
+    const handleCompositionStart = () => {
+      stopUndoCapturing();
+    };
+    const handleCompositionEnd = () => {
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
+    };
+    scrollEl.addEventListener("pointerdown", handlePointerDown, true);
+    scrollEl.addEventListener("compositionstart", handleCompositionStart, true);
+    scrollEl.addEventListener("compositionend", handleCompositionEnd, true);
+    return () => {
+      scrollEl.removeEventListener("pointerdown", handlePointerDown, true);
+      scrollEl.removeEventListener("compositionstart", handleCompositionStart, true);
+      scrollEl.removeEventListener("compositionend", handleCompositionEnd, true);
+    };
+  }, [collabProvider, stopUndoCapturing]);
+
+  // Global Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Cmd/Ctrl+Y fallback so undo/redo still works
+  // right after side-menu, toolbar, equation-popover, or marquee actions leave focus on document.body.
+  useEffect(() => {
+    const handleWindowUndoRedo = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod || event.altKey) return;
+
+      const lowerKey = event.key.toLowerCase();
+      const isLatinKey = /^[a-z]$/.test(lowerKey);
+      const isUndoKey = lowerKey === "z" || (!isLatinKey && event.code === "KeyZ");
+      const isRedoYKey = lowerKey === "y" || (!isLatinKey && event.code === "KeyY");
+      if (!isUndoKey && !(isRedoYKey && !event.shiftKey)) return;
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.closest(
+            '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], dialog[open], [data-merak-comments="true"], [data-merak-equation-popover="true"], [data-merak-code-lang-popover="true"]',
+          ))
+      ) {
+        return;
+      }
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "SELECT" ||
+          (activeEl.isContentEditable && !editorScrollRef.current?.contains(activeEl)))
+      ) {
+        return;
+      }
+
+      if (
+        document.querySelector(
+          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], dialog[open]',
+        )
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (!effectiveReadOnly) {
+        const isRedo = (isUndoKey && event.shiftKey) || isRedoYKey;
+        runEditorUndoRedo(isRedo ? "redo" : "undo");
+      }
+    };
+
+    window.addEventListener("keydown", handleWindowUndoRedo);
+    return () => {
+      window.removeEventListener("keydown", handleWindowUndoRedo);
+    };
+  }, [effectiveReadOnly, runEditorUndoRedo]);
 
   // Route browser/system historyUndo & historyRedo (e.g. macOS Edit menu, Safari/iOS undo)
   // through BlockNote/Yjs undo instead of native contenteditable DOM mutations.
@@ -2336,6 +2575,7 @@ function MarkdownEditorInner({
       try {
         setMerakBlockClipboard(markdown, blocks);
         await navigator.clipboard.writeText(markdown);
+        stopUndoCapturing();
         const idSet = new Set(blocks.map((b) => b.id));
         const remainingTopLevel = editor.document.filter((b) => !idSet.has(b.id));
         if (remainingTopLevel.length === 0) {
@@ -2346,6 +2586,9 @@ function MarkdownEditorInner({
         } else {
           editor.removeBlocks(blocks.map((b) => b.id));
         }
+        queueMicrotask(() => {
+          stopUndoCapturing();
+        });
         selectionControlRef.current.clearSelection();
         editor.focus();
         toast.success(`Cut ${blocks.length} ${blocks.length === 1 ? "block" : "blocks"}`);
@@ -2353,7 +2596,7 @@ function MarkdownEditorInner({
         toast.error("Unable to cut blocks to clipboard");
       }
     },
-    [editor, effectiveReadOnly],
+    [editor, effectiveReadOnly, stopUndoCapturing],
   );
 
   const handleBatchCutRef = useRef(handleBatchCut);
@@ -2369,15 +2612,20 @@ function MarkdownEditorInner({
       const lastId = blocks[blocks.length - 1]?.id;
       if (!lastId) return;
       const clones = cloneBlocksForDuplicate(blocks) as MerakPartialBlock[];
+      stopUndoCapturing();
       const inserted = editor.insertBlocks(clones, lastId, "after");
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
       selectionControlRef.current.setSelectedIds(inserted.map((b) => b.id));
     },
-    [editor, readOnly],
+    [editor, readOnly, stopUndoCapturing],
   );
 
   const handleBatchDelete = useCallback(
     (ids: string[]) => {
       if (readOnly || ids.length === 0) return;
+      stopUndoCapturing();
       const idSet = new Set(ids);
       const remainingTopLevel = editor.document.filter((b) => !idSet.has(b.id));
       if (remainingTopLevel.length === 0) {
@@ -2385,15 +2633,19 @@ function MarkdownEditorInner({
       } else {
         editor.removeBlocks(ids);
       }
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
       selectionControlRef.current.clearSelection();
       editor.focus();
     },
-    [editor, readOnly],
+    [editor, readOnly, stopUndoCapturing],
   );
 
   const handleBatchTurnInto = useCallback(
     (ids: string[], targetType: string, props?: Record<string, unknown>) => {
       if (readOnly || ids.length === 0) return;
+      stopUndoCapturing();
       for (const id of ids) {
         const block = editor.getBlock(id);
         if (!block || NON_CONVERTIBLE_BLOCK_TYPES.has(block.type)) continue;
@@ -2402,8 +2654,11 @@ function MarkdownEditorInner({
           ...(props ? { props } : {}),
         } as MerakPartialBlock);
       }
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
     },
-    [editor, readOnly],
+    [editor, readOnly, stopUndoCapturing],
   );
 
   const marquee = useBlockMarqueeSelection({

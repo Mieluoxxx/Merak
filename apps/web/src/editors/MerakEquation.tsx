@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { yUndoPluginKey } from "y-prosemirror";
 import {
   ensureKatexLoaded,
   isKatexLoaded,
@@ -367,12 +368,22 @@ function MerakBlockEquationView({
     const check = renderKatexHtml(nextLatex, true);
     if (!check.ok) return;
     if (nextLatex !== block.props.latex) {
+      try {
+        yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
+      } catch {
+        // Ignore if not in Yjs collab mode.
+      }
       editor.updateBlock(block.id, {
         props: { latex: nextLatex },
       });
     }
     setOpen(false);
     queueMicrotask(() => {
+      try {
+        yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
+      } catch {
+        // Ignore if not in Yjs collab mode.
+      }
       editor.focus();
     });
   }, [block.id, block.props.latex, draft, editor]);
@@ -547,6 +558,11 @@ function MerakInlineEquationView({
     const check = renderKatexHtml(nextLatex, false);
     if (!check.ok) return;
     if (nextLatex !== inlineContent.props.latex) {
+      try {
+        yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
+      } catch {
+        // Ignore if not in Yjs collab mode.
+      }
       updateInlineContent({
         type: "merakEquation",
         props: { latex: nextLatex },
@@ -554,6 +570,11 @@ function MerakInlineEquationView({
     }
     setOpen(false);
     queueMicrotask(() => {
+      try {
+        yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
+      } catch {
+        // Ignore if not in Yjs collab mode.
+      }
       editor.focus();
     });
   }, [draft, editor, inlineContent.props.latex, updateInlineContent]);
