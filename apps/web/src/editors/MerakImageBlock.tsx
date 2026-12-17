@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@merak/ui";
 import { resolveApiUrl } from "../lib/runtime-config.js";
+import { closeHistoryGroup } from "./editorHistory.js";
 import {
   AlignCenter,
   AlignLeft,
@@ -198,9 +199,11 @@ function MerakImageBlockView({
       if (!editable) return;
       const normalized = nextValue.trimEnd();
       if (normalized !== caption) {
+        closeHistoryGroup(editor);
         editor.updateBlock(block.id, {
           props: { caption: normalized } as Record<string, unknown>,
         } as Parameters<typeof editor.updateBlock>[1]);
+        closeHistoryGroup(editor);
       }
       if (normalized.length === 0) {
         setCaptionOpen(false);
@@ -228,9 +231,11 @@ function MerakImageBlockView({
       event.stopPropagation();
       if (!editable) return;
       const targetAlign = nextAlignment(alignment);
+      closeHistoryGroup(editor);
       editor.updateBlock(block.id, {
         props: { textAlignment: targetAlign } as Record<string, unknown>,
       } as Parameters<typeof editor.updateBlock>[1]);
+      closeHistoryGroup(editor);
     },
     [alignment, block.id, editable, editor],
   );
@@ -261,7 +266,9 @@ function MerakImageBlockView({
       event.preventDefault();
       event.stopPropagation();
       if (!editable) return;
+      closeHistoryGroup(editor);
       editor.removeBlocks([block.id]);
+      closeHistoryGroup(editor);
     },
     [block.id, editable, editor],
   );
@@ -322,9 +329,11 @@ function MerakImageBlockView({
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
       if (Math.abs(finalWidth - state.startWidth) >= 2) {
+        closeHistoryGroup(editor);
         editor.updateBlock(block.id, {
           props: { previewWidth: finalWidth } as Record<string, unknown>,
         } as Parameters<typeof editor.updateBlock>[1]);
+        closeHistoryGroup(editor);
       }
     },
     [block.id, editor],

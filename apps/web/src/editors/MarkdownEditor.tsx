@@ -10,7 +10,16 @@ import {
 import { SyntaxHighlightingExtension } from "@blocknote/core/extensions";
 import { en as blockNoteEnLocale } from "@blocknote/core/locales";
 import { type CollaborationUser, withCollaboration } from "@blocknote/core/yjs";
-import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import {
+  clearEditorHistory,
+  closeHistoryGroup,
+  createPhysicalShiftTracker,
+  flushEditorDomObserver,
+  isHistoryTransactionActive,
+  MerakHistorySyncBridgeExtension,
+  type PhysicalShiftTracker,
+  runWithoutHistory,
+} from "./editorHistory.js";
 import {
   createReactBlockSpec,
   type DefaultReactSuggestionItem,
@@ -1269,8 +1278,7 @@ function MarkdownEditorInner({
   const isHydratingRef = useRef(false);
   const isAutoConvertingMathRef = useRef(false);
   const suppressMathAutoConvertRef = useRef(false);
-  const undoCaptureStartAtRef = useRef(0);
-  const lastEditKindRef = useRef<"insert" | "delete" | "other" | null>(null);
+  const shiftTrackerRef = useRef<PhysicalShiftTracker | null>(null);
   const userHasEditedRef = useRef(false);
   const hydratedNodeIdRef = useRef<string | null>(null);
   const lastEmittedMarkdownRef = useRef<string>(node.content);
@@ -1294,6 +1302,19 @@ function MarkdownEditorInner({
     [],
   );
 
+  const historySyncBridge = useMemo(() => MerakHistorySyncBridgeExtension(), []);
+
+  useEffect(() => {
+    const tracker = createPhysicalShiftTracker();
+    shiftTrackerRef.current = tracker;
+    return () => {
+      tracker.destroy();
+      if (shiftTrackerRef.current === tracker) {
+        shiftTrackerRef.current = null;
+      }
+    };
+  }, []);
+
   const editor = useCreateBlockNote(
     (() => {
       const baseOptions = {
@@ -1303,7 +1324,7 @@ function MarkdownEditorInner({
           ...blockNoteEnLocale,
           multi_column: multiColumnLocales.en,
         },
-        extensions: [syntaxHighlighting],
+        extensions: [syntaxHighlighting, historySyncBridge],
         uploadFile: async (file: File) => {
           const media = await onUploadMediaRef.current(file);
           return formatMediaUrl(media);
@@ -1314,7 +1335,7 @@ function MarkdownEditorInner({
         return baseOptions;
       }
 
-      return withCollaboration({
+      const collabOptions = withCollaboration({
         ...baseOptions,
         collaboration: {
           fragment: collabProvider.doc.getXmlFragment("document-store"),
@@ -1324,32 +1345,35 @@ function MarkdownEditorInner({
           renderCursor: renderMerakCollabCursor,
         },
       });
+
+      // Use ProseMirror's native `history` extension (instead of `yUndo`) as the local
+      // undo/redo engine and push undo/redo deltas forward to Yjs via `ySync`.
+      const collabDisabled =
+        (collabOptions as { disableExtensions?: readonly string[] }).disableExtensions ?? [];
+      return {
+        ...collabOptions,
+        disableExtensions: [
+          ...collabDisabled.filter((ext) => ext !== "history"),
+          "yUndo",
+        ],
+      };
     })(),
     [collabProvider, collabUser],
   );
 
   const stopUndoCapturing = useCallback(() => {
-    undoCaptureStartAtRef.current = 0;
-    lastEditKindRef.current = null;
-    if (collabProvider) {
-      yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
-    }
-  }, [collabProvider, editor]);
+    closeHistoryGroup(editor);
+  }, [editor]);
 
   const replaceBlocksWithoutHistory = useCallback(
     (nextBlocks: MerakPartialBlock[]) => {
       const existingBlocks = editor.document;
-      editor.transact((tr) => {
-        tr.setMeta("addToHistory", false);
+      runWithoutHistory(editor, () => {
         editor.replaceBlocks(existingBlocks, nextBlocks);
       });
-      if (collabProvider) {
-        yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.clear();
-      }
-      undoCaptureStartAtRef.current = 0;
-      lastEditKindRef.current = null;
+      clearEditorHistory(editor);
     },
-    [collabProvider, editor],
+    [editor],
   );
 
   const runEditorUndoRedo = useCallback(
@@ -1357,33 +1381,11 @@ function MarkdownEditorInner({
       if (effectiveReadOnly) return;
 
       // Flush pending DOM mutations (e.g. rapid typing or just-finished IME composition)
-      // into ProseMirror/Yjs before executing undo/redo.
-      const pmView = editor.prosemirrorView as unknown as {
-        domObserver?: { flush?: () => void };
-      };
-      pmView.domObserver?.flush?.();
+      // into ProseMirror before executing undo/redo.
+      flushEditorDomObserver(editor);
 
-      stopUndoCapturing();
+      closeHistoryGroup(editor);
       suppressMathAutoConvertRef.current = true;
-
-      // Work around y-prosemirror + yjs timing bug where `stack-item-popped` fires AFTER
-      // `binding._typeChanged`, causing cursor restoration to lag by one undo/redo step.
-      const ySyncState = collabProvider
-        ? (ySyncPluginKey.getState(editor.prosemirrorState) as
-            | { binding?: { beforeTransactionSelection: unknown } }
-            | undefined)
-        : undefined;
-      const yUndoState = collabProvider
-        ? yUndoPluginKey.getState(editor.prosemirrorState)
-        : undefined;
-      const um = yUndoState?.undoManager;
-      const binding = ySyncState?.binding;
-
-      if (um && binding) {
-        const stack = direction === "undo" ? um.undoStack : um.redoStack;
-        const nextItem = stack.length > 0 ? stack[stack.length - 1] : null;
-        binding.beforeTransactionSelection = nextItem?.meta.get(binding) ?? null;
-      }
 
       try {
         if (direction === "undo") {
@@ -1392,9 +1394,6 @@ function MarkdownEditorInner({
           editor.redo();
         }
       } finally {
-        if (binding) {
-          binding.beforeTransactionSelection = null;
-        }
         if (!editor.isFocused()) {
           editor.focus();
         }
@@ -1403,7 +1402,7 @@ function MarkdownEditorInner({
         });
       }
     },
-    [collabProvider, editor, effectiveReadOnly, stopUndoCapturing],
+    [editor, effectiveReadOnly],
   );
 
   const syncTocHeadingsImmediate = useCallback(() => {
@@ -1543,9 +1542,7 @@ function MarkdownEditorInner({
         setIsCollabSynced(true);
         syncTocHeadingsImmediate();
         if (!info.hadPendingOffline && !userHasEditedRef.current) {
-          yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.clear();
-          undoCaptureStartAtRef.current = 0;
-          lastEditKindRef.current = null;
+          clearEditorHistory(editor);
         }
         const writable = !readOnlyRef.current && !info.isLocked && info.role !== "viewer";
         if (info.hadPendingOffline && writable) {
@@ -1615,11 +1612,9 @@ function MarkdownEditorInner({
     if (effectiveReadOnly) return;
     userHasEditedRef.current = true;
 
-    const isYjsUndoRedo = collabProvider
-      ? Boolean(ySyncPluginKey.getState(editor.prosemirrorState)?.isUndoRedoOperation)
-      : false;
+    const isHistoryOp = isHistoryTransactionActive(editor);
 
-    if (!isAutoConvertingMathRef.current && !suppressMathAutoConvertRef.current && !isYjsUndoRedo) {
+    if (!isAutoConvertingMathRef.current && !suppressMathAutoConvertRef.current && !isHistoryOp) {
       const cursor = editor.getTextCursorPosition();
       const cursorBlock = cursor?.block;
       if (
@@ -1831,11 +1826,13 @@ function MarkdownEditorInner({
             const media = await onUploadMediaRef.current(file);
             const existing = editor.getBlock(blockId);
             if (existing && existing.type === "image") {
-              editor.updateBlock(blockId, {
-                props: {
-                  url: formatMediaUrl(media),
-                  name: media.filename,
-                },
+              runWithoutHistory(editor, () => {
+                editor.updateBlock(blockId, {
+                  props: {
+                    url: formatMediaUrl(media),
+                    name: media.filename,
+                  },
+                });
               });
             }
           } catch {
@@ -1845,7 +1842,9 @@ function MarkdownEditorInner({
               existing.type === "image" &&
               existing.props.url === previewUrl
             ) {
-              editor.removeBlocks([blockId]);
+              runWithoutHistory(editor, () => {
+                editor.removeBlocks([blockId]);
+              });
             }
             toast.error("Image upload failed");
           } finally {
@@ -2062,11 +2061,14 @@ function MarkdownEditorInner({
       const isRedoYKey = lowerKey === "y" || (!isLatinKey && event.code === "KeyY");
       const isCutKey = lowerKey === "x" || (!isLatinKey && event.code === "KeyX");
 
-      if (mod && !event.altKey && (isUndoKey || (isRedoYKey && !event.shiftKey))) {
+      const realShift =
+        shiftTrackerRef.current?.isShiftPressed(event.nativeEvent) ?? event.shiftKey;
+
+      if (mod && !event.altKey && (isUndoKey || (isRedoYKey && !realShift))) {
         event.preventDefault();
         event.stopPropagation();
         if (!effectiveReadOnly) {
-          const isRedo = (isUndoKey && event.shiftKey) || isRedoYKey;
+          const isRedo = (isUndoKey && realShift) || isRedoYKey;
           runEditorUndoRedo(isRedo ? "redo" : "undo");
         }
         return;
@@ -2110,60 +2112,6 @@ function MarkdownEditorInner({
 
       if (readOnly) return;
 
-      // Create natural undo boundaries in Y.UndoManager (which otherwise merges all continuous
-      // typing, Enter, Backspace, and cursor jumps as long as gaps are < 500ms).
-      if (collabProvider) {
-        if (
-          event.key === "Enter" ||
-          event.key === "ArrowUp" ||
-          event.key === "ArrowDown" ||
-          event.key === "ArrowLeft" ||
-          event.key === "ArrowRight" ||
-          event.key === "Home" ||
-          event.key === "End" ||
-          event.key === "PageUp" ||
-          event.key === "PageDown"
-        ) {
-          stopUndoCapturing();
-        } else if (event.key === "Backspace" || event.key === "Delete") {
-          if (lastEditKindRef.current !== "delete") {
-            stopUndoCapturing();
-          }
-          lastEditKindRef.current = "delete";
-          if (undoCaptureStartAtRef.current === 0) {
-            undoCaptureStartAtRef.current = Date.now();
-          } else if (Date.now() - undoCaptureStartAtRef.current >= 2_500) {
-            stopUndoCapturing();
-            lastEditKindRef.current = "delete";
-            undoCaptureStartAtRef.current = Date.now();
-          }
-        } else if (!mod && !event.altKey && event.key.length === 1) {
-          if (lastEditKindRef.current === "delete") {
-            stopUndoCapturing();
-          }
-          const now = Date.now();
-          if (undoCaptureStartAtRef.current > 0 && now - undoCaptureStartAtRef.current >= 2_500) {
-            stopUndoCapturing();
-          }
-          if (undoCaptureStartAtRef.current === 0) {
-            undoCaptureStartAtRef.current = now;
-          }
-          lastEditKindRef.current = "insert";
-          if (
-            event.key === "." ||
-            event.key === "!" ||
-            event.key === "?" ||
-            event.key === "。" ||
-            event.key === "！" ||
-            event.key === "？"
-          ) {
-            queueMicrotask(() => {
-              stopUndoCapturing();
-            });
-          }
-        }
-      }
-
       if (mod && event.shiftKey && lowerKey === "m") {
         const blockId = editor.getTextCursorPosition()?.block?.id;
         if (blockId) {
@@ -2192,33 +2140,8 @@ function MarkdownEditorInner({
         stopUndoCapturing();
       });
     },
-    [collabProvider, editor, effectiveReadOnly, handleRequestCommentBlock, readOnly, runEditorUndoRedo, stopUndoCapturing],
+    [editor, effectiveReadOnly, handleRequestCommentBlock, readOnly, runEditorUndoRedo, stopUndoCapturing],
   );
-
-  // Split Y.UndoManager capture groups on pointer clicks (cursor repositioning) and IME boundaries.
-  useEffect(() => {
-    const scrollEl = editorScrollRef.current;
-    if (!scrollEl || !collabProvider) return;
-    const handlePointerDown = () => {
-      stopUndoCapturing();
-    };
-    const handleCompositionStart = () => {
-      stopUndoCapturing();
-    };
-    const handleCompositionEnd = () => {
-      queueMicrotask(() => {
-        stopUndoCapturing();
-      });
-    };
-    scrollEl.addEventListener("pointerdown", handlePointerDown, true);
-    scrollEl.addEventListener("compositionstart", handleCompositionStart, true);
-    scrollEl.addEventListener("compositionend", handleCompositionEnd, true);
-    return () => {
-      scrollEl.removeEventListener("pointerdown", handlePointerDown, true);
-      scrollEl.removeEventListener("compositionstart", handleCompositionStart, true);
-      scrollEl.removeEventListener("compositionend", handleCompositionEnd, true);
-    };
-  }, [collabProvider, stopUndoCapturing]);
 
   // Global Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Cmd/Ctrl+Y fallback so undo/redo still works
   // right after side-menu, toolbar, equation-popover, or marquee actions leave focus on document.body.
@@ -2232,7 +2155,8 @@ function MarkdownEditorInner({
       const isLatinKey = /^[a-z]$/.test(lowerKey);
       const isUndoKey = lowerKey === "z" || (!isLatinKey && event.code === "KeyZ");
       const isRedoYKey = lowerKey === "y" || (!isLatinKey && event.code === "KeyY");
-      if (!isUndoKey && !(isRedoYKey && !event.shiftKey)) return;
+      const realShift = shiftTrackerRef.current?.isShiftPressed(event) ?? event.shiftKey;
+      if (!isUndoKey && !(isRedoYKey && !realShift)) return;
 
       const target = event.target as HTMLElement | null;
       if (
@@ -2269,7 +2193,7 @@ function MarkdownEditorInner({
       event.preventDefault();
       event.stopPropagation();
       if (!effectiveReadOnly) {
-        const isRedo = (isUndoKey && event.shiftKey) || isRedoYKey;
+        const isRedo = (isUndoKey && realShift) || isRedoYKey;
         runEditorUndoRedo(isRedo ? "redo" : "undo");
       }
     };
@@ -2645,15 +2569,20 @@ function MarkdownEditorInner({
   const handleBatchTurnInto = useCallback(
     (ids: string[], targetType: string, props?: Record<string, unknown>) => {
       if (readOnly || ids.length === 0) return;
-      stopUndoCapturing();
-      for (const id of ids) {
+      const convertibleIds = ids.filter((id) => {
         const block = editor.getBlock(id);
-        if (!block || NON_CONVERTIBLE_BLOCK_TYPES.has(block.type)) continue;
-        editor.updateBlock(id, {
-          type: targetType,
-          ...(props ? { props } : {}),
-        } as MerakPartialBlock);
-      }
+        return Boolean(block && !NON_CONVERTIBLE_BLOCK_TYPES.has(block.type));
+      });
+      if (convertibleIds.length === 0) return;
+      stopUndoCapturing();
+      editor.transact(() => {
+        for (const id of convertibleIds) {
+          editor.updateBlock(id, {
+            type: targetType,
+            ...(props ? { props } : {}),
+          } as MerakPartialBlock);
+        }
+      });
       queueMicrotask(() => {
         stopUndoCapturing();
       });

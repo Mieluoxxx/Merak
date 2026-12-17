@@ -42,7 +42,7 @@ import {
   type DragEvent,
   type MouseEvent,
 } from "react";
-import { yUndoPluginKey } from "y-prosemirror";
+import { closeHistoryGroup } from "./editorHistory.js";
 import {
   BLOCK_BG_COLORS,
   BLOCK_TEXT_COLORS,
@@ -679,11 +679,7 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
   }, [closeMenu, editor, serializeBlockToMarkdown, targetBlockId]);
 
   const stopUndoCapturing = useCallback(() => {
-    try {
-      yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
-    } catch {
-      // Ignore if editor is headless or not in Yjs collab mode.
-    }
+    closeHistoryGroup(editor);
   }, [editor]);
 
   const handleCut = useCallback(async () => {
