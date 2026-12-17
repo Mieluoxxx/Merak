@@ -12,6 +12,27 @@ export class ApiError extends Error {
   }
 }
 
+type UnauthorizedListener = (path: string) => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onApiUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(path: string): void {
+  if (path.startsWith("/api/auth/")) return;
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener(path);
+    } catch {
+      // Ignore listener errors.
+    }
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
@@ -38,6 +59,9 @@ export async function apiFetch<T>(
   }
 
   if (!res.ok) {
+    if (res.status === 401) {
+      notifyUnauthorized(path);
+    }
     const message =
       typeof data === "object" &&
       data !== null &&

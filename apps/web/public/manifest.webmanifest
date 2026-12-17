@@ -1,0 +1,23 @@
+{
+  "name": "Merak — Living Workspace",
+  "short_name": "Merak",
+  "description": "Collaborative living workspace for Markdown docs, Excalidraw whiteboards, HTML Artifacts, and Infinite Canvases.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

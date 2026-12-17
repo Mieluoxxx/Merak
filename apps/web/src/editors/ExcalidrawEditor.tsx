@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./editors.css";
 import {
   countActiveExcalidrawElements,
+  hydrateExcalidrawFiles,
   parseExcalidrawContent,
   serializeExcalidrawDocument,
 } from "./excalidrawHelpers.js";
@@ -261,17 +262,7 @@ export function ExcalidrawEditor({
 
   // Cast initialData cleanly for Excalidraw's strict internal branded types.
   const initialData = useMemo(() => {
-    const hydratedFiles = Object.fromEntries(
-      Object.entries(initialDoc.files).map(([fileId, rawEntry]) => {
-        if (rawEntry && typeof rawEntry === "object") {
-          const entry = rawEntry as Record<string, unknown>;
-          if (typeof entry.dataURL === "string" && entry.dataURL.startsWith("/api/media/")) {
-            return [fileId, { ...entry, dataURL: resolveApiUrl(entry.dataURL) }];
-          }
-        }
-        return [fileId, rawEntry];
-      }),
-    );
+    const hydratedFiles = hydrateExcalidrawFiles(initialDoc.files, resolveApiUrl);
 
     return ({
       elements: initialDoc.elements,

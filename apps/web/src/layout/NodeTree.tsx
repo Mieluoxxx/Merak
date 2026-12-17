@@ -81,6 +81,7 @@ import {
   updateNode,
   workspaceQueryKeys,
 } from "../features/api/workspace-api.js";
+import { buildWorkspaceHref, isModifiedClick } from "../lib/preferences.js";
 import {
   buildNodeTree,
   collectVisibleNodeIds,
@@ -248,6 +249,16 @@ const styles = stylex.create({
     },
     cursor: "pointer",
     userSelect: "none",
+  },
+  labelLink: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.xs,
+    minWidth: 0,
+    flex: "1 1 auto",
+    height: "100%",
+    color: "inherit",
+    textDecoration: "none",
   },
   labelText: {
     overflow: "hidden",
@@ -441,18 +452,33 @@ function SortableTreeBranch({
 
         <TreeItemLabel
           onMouseEnter={onPrefetch ? () => onPrefetch(node.id) : undefined}
-          onClick={() => {
-            onSelect(node.id);
-            if (isFolder) {
-              onToggleExpand(node.id);
-            }
-          }}
           {...stylex.props(styles.label)}
         >
-          <NodeTypeIcon type={node.type} expanded={isExpanded} />
-          <span title={node.title} {...stylex.props(styles.labelText)}>
-            {node.title}
-          </span>
+          <a
+            href={buildWorkspaceHref({
+              activeView: "workspace",
+              activeSpaceId: node.spaceId,
+              selectedNodeId: node.id,
+            })}
+            aria-current={isSelected ? "page" : undefined}
+            onClick={(event) => {
+              if (isModifiedClick(event)) {
+                event.stopPropagation();
+                return;
+              }
+              event.preventDefault();
+              onSelect(node.id);
+              if (isFolder) {
+                onToggleExpand(node.id);
+              }
+            }}
+            {...stylex.props(styles.labelLink)}
+          >
+            <NodeTypeIcon type={node.type} expanded={isExpanded} />
+            <span title={node.title} {...stylex.props(styles.labelText)}>
+              {node.title}
+            </span>
+          </a>
         </TreeItemLabel>
 
         {!readOnly ? (
