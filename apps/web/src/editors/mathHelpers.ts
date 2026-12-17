@@ -259,6 +259,195 @@ export function findInlineMathMatchInText(text: string): InlineMathMatch | null 
   return findInlineMathMatchInLine(text, 0, findInlineCodeSpans(text));
 }
 
+export function normalizeLatexDelimitersInMarkdown(markdown: string): string {
+  if (!markdown) return markdown;
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let activeFence: { marker: "`" | "~"; length: number } | null = null;
+  let inBracketMath = false;
+  const bracketBuffer: string[] = [];
+  const out: string[] = [];
+
+  for (const line of lines) {
+    if (inBracketMath) {
+      const closeIdx = line.indexOf("\\]");
+      if (closeIdx !== -1) {
+        const beforeClose = line.slice(0, closeIdx);
+        if (beforeClose.trim().length > 0) {
+          bracketBuffer.push(beforeClose);
+        }
+        out.push("$$", bracketBuffer.join("\n").trim(), "$$");
+        bracketBuffer.length = 0;
+        inBracketMath = false;
+        const afterClose = line.slice(closeIdx + 2).trim();
+        if (afterClose.length > 0) {
+          out.push(afterClose);
+        }
+      } else {
+        bracketBuffer.push(line);
+      }
+      continue;
+    }
+
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch && fenceMatch[1]) {
+      const seq = fenceMatch[1];
+      const marker = seq[0] as "`" | "~";
+      if (!activeFence) {
+        activeFence = { marker, length: seq.length };
+      } else if (activeFence.marker === marker && seq.length >= activeFence.length) {
+        activeFence = null;
+      }
+      out.push(line);
+      continue;
+    }
+    if (activeFence) {
+      out.push(line);
+      continue;
+    }
+
+    const trimmed = line.trim();
+    // Single-line \[ ... \] display math
+    const singleBracket = /^\\\[(.+)\\\]$/.exec(trimmed);
+    if (singleBracket && singleBracket[1] !== undefined) {
+      out.push("$$", singleBracket[1].trim(), "$$");
+      continue;
+    }
+
+    // Multi-line \[ ...
+    if (trimmed === "\\[" || (trimmed.startsWith("\\[") && !trimmed.includes("\\]"))) {
+      inBracketMath = true;
+      bracketBuffer.length = 0;
+      const rest = trimmed.slice(2).trim();
+      if (rest.length > 0) {
+        bracketBuffer.push(rest);
+      }
+      continue;
+    }
+
+    // Inline \( ... \) outside inline code spans -> $...$
+    if (line.includes("\\(") && line.includes("\\)")) {
+      const codeSpans = findInlineCodeSpans(line);
+      let converted = "";
+      let i = 0;
+      while (i < line.length) {
+        if (isInsideSpans(i, codeSpans)) {
+          converted += line[i];
+          i += 1;
+          continue;
+        }
+        if (line[i] === "\\" && line[i + 1] === "(" && !isEscaped(line, i)) {
+          let j = i + 2;
+          let closeAt = -1;
+          while (j < line.length - 1) {
+            if (isInsideSpans(j, codeSpans)) {
+              j += 1;
+              continue;
+            }
+            if (line[j] === "\\" && line[j + 1] === ")" && !isEscaped(line, j)) {
+              closeAt = j;
+              break;
+            }
+            j += 1;
+          }
+          if (closeAt !== -1) {
+            const inner = line.slice(i + 2, closeAt).trim();
+            if (inner.length > 0) {
+              converted += `$${inner}$`;
+              i = closeAt + 2;
+              continue;
+            }
+          }
+        }
+        converted += line[i];
+        i += 1;
+      }
+      out.push(converted);
+      continue;
+    }
+
+    out.push(line);
+  }
+
+  if (inBracketMath) {
+    out.push("\\[", ...bracketBuffer);
+  }
+
+  return out.join("\n");
+}
+
+export function hasMerakRichMarkdownSyntax(markdown: string): boolean {
+  if (!markdown) return false;
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  if (
+    /^\s*(?:\$\$|\\\[|:::columns|::child\{|::embed\{)/m.test(normalized) ||
+    /\\\(.*\\\)/.test(normalized) ||
+    /^!\[(?:\\.|[^\]\\])*\]\([^)\s]+\)\{[^}]+\}$/m.test(normalized)
+  ) {
+    return true;
+  }
+  const lines = normalized.split("\n");
+  let activeFence: { marker: "`" | "~"; length: number } | null = null;
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch && fenceMatch[1]) {
+      const seq = fenceMatch[1];
+      const marker = seq[0] as "`" | "~";
+      if (!activeFence) {
+        activeFence = { marker, length: seq.length };
+      } else if (activeFence.marker === marker && seq.length >= activeFence.length) {
+        activeFence = null;
+      }
+      continue;
+    }
+    if (activeFence) continue;
+    if (findInlineMathMatchInLine(line, 0, findInlineCodeSpans(line))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function convertKatexHtmlToMerakEquations(html: string): string | null {
+  if (!html || !html.includes("application/x-tex") || typeof DOMParser === "undefined") {
+    return null;
+  }
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    const annotations = Array.from(
+      doc.querySelectorAll('annotation[encoding="application/x-tex"]'),
+    );
+    if (annotations.length === 0) return null;
+
+    let replaced = 0;
+    for (const annotation of annotations) {
+      const latex = (annotation.textContent ?? "").trim();
+      if (!latex) continue;
+
+      const displayHost = annotation.closest(".katex-display, .math-display, mjx-container[display='true']");
+      if (displayHost && displayHost.parentNode) {
+        const blockEl = doc.createElement("div");
+        blockEl.setAttribute("data-merak-block-equation", latex);
+        displayHost.parentNode.replaceChild(blockEl, displayHost);
+        replaced += 1;
+        continue;
+      }
+
+      const inlineHost = annotation.closest(".katex, .math-inline, math");
+      if (inlineHost && inlineHost.parentNode) {
+        const inlineEl = doc.createElement("span");
+        inlineEl.setAttribute("data-merak-inline-equation", latex);
+        inlineHost.parentNode.replaceChild(inlineEl, inlineHost);
+        replaced += 1;
+      }
+    }
+
+    return replaced > 0 ? doc.body.innerHTML : null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractInlineMathPlaceholders(markdown: string): {
   markdown: string;
   equations: Map<string, string>;

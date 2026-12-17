@@ -42,6 +42,7 @@ import {
   type DragEvent,
   type MouseEvent,
 } from "react";
+import { yUndoPluginKey } from "y-prosemirror";
 import {
   BLOCK_BG_COLORS,
   BLOCK_TEXT_COLORS,
@@ -677,6 +678,14 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
     closeMenu();
   }, [closeMenu, editor, serializeBlockToMarkdown, targetBlockId]);
 
+  const stopUndoCapturing = useCallback(() => {
+    try {
+      yUndoPluginKey.getState(editor.prosemirrorState)?.undoManager?.stopCapturing();
+    } catch {
+      // Ignore if editor is headless or not in Yjs collab mode.
+    }
+  }, [editor]);
+
   const handleCut = useCallback(async () => {
     if (!targetBlockId || !editor.isEditable) return;
     const current = editor.getBlock(targetBlockId);
@@ -685,12 +694,16 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
       const md = serializeBlockToMarkdown(current);
       setMerakBlockClipboard(md, [current]);
       await navigator.clipboard.writeText(md);
+      stopUndoCapturing();
       const remaining = editor.document.filter((b) => b.id !== targetBlockId);
       if (remaining.length === 0) {
         editor.replaceBlocks([targetBlockId], [{ type: "paragraph" }]);
       } else {
         editor.removeBlocks([targetBlockId]);
       }
+      queueMicrotask(() => {
+        stopUndoCapturing();
+      });
       toast.success("Cut block");
     } catch {
       toast.error("Failed to cut block");
@@ -699,16 +712,21 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
     queueMicrotask(() => {
       editor.focus();
     });
-  }, [closeMenu, editor, serializeBlockToMarkdown, targetBlockId]);
+  }, [closeMenu, editor, serializeBlockToMarkdown, stopUndoCapturing, targetBlockId]);
 
   const handleDuplicate = useCallback(() => {
     if (!targetBlockId) return;
     const current = editor.getBlock(targetBlockId);
     if (!current) return;
     const clones = cloneBlocksForDuplicate([current]);
+    stopUndoCapturing();
     editor.insertBlocks(clones as Parameters<typeof editor.insertBlocks>[0], current.id, "after");
     closeMenu();
-  }, [closeMenu, editor, targetBlockId]);
+    queueMicrotask(() => {
+      stopUndoCapturing();
+      editor.focus();
+    });
+  }, [closeMenu, editor, stopUndoCapturing, targetBlockId]);
 
   const handleComment = useCallback(() => {
     if (!targetBlockId || !onCommentBlock) return;
@@ -721,18 +739,29 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
 
   const handleMoveUp = useCallback(() => {
     if (!targetBlockId) return;
+    stopUndoCapturing();
     editor.moveBlocksUp(targetBlockId);
     closeMenu();
-  }, [closeMenu, editor, targetBlockId]);
+    queueMicrotask(() => {
+      stopUndoCapturing();
+      editor.focus();
+    });
+  }, [closeMenu, editor, stopUndoCapturing, targetBlockId]);
 
   const handleMoveDown = useCallback(() => {
     if (!targetBlockId) return;
+    stopUndoCapturing();
     editor.moveBlocksDown(targetBlockId);
     closeMenu();
-  }, [closeMenu, editor, targetBlockId]);
+    queueMicrotask(() => {
+      stopUndoCapturing();
+      editor.focus();
+    });
+  }, [closeMenu, editor, stopUndoCapturing, targetBlockId]);
 
   const handleDelete = useCallback(() => {
     if (!targetBlockId || !editor.isEditable) return;
+    stopUndoCapturing();
     const remaining = editor.document.filter((b) => b.id !== targetBlockId);
     if (remaining.length === 0) {
       editor.replaceBlocks([targetBlockId], [{ type: "paragraph" }]);
@@ -741,9 +770,10 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
     }
     closeMenu();
     queueMicrotask(() => {
+      stopUndoCapturing();
       editor.focus();
     });
-  }, [closeMenu, editor, targetBlockId]);
+  }, [closeMenu, editor, stopUndoCapturing, targetBlockId]);
 
   useEffect(() => {
     if (!menuOpen || !targetBlockId) return;
@@ -811,18 +841,24 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
       if (!targetBlockId) return;
       const current = editor.getBlock(targetBlockId);
       if (!current || NON_CONVERTIBLE_BLOCK_TYPES.has(current.type)) return;
+      stopUndoCapturing();
       editor.updateBlock(current.id, {
         type: option.type,
         ...(option.props ? { props: option.props } : {}),
       } as Parameters<typeof editor.updateBlock>[1]);
       closeMenu();
+      queueMicrotask(() => {
+        stopUndoCapturing();
+        editor.focus();
+      });
     },
-    [closeMenu, editor, targetBlockId],
+    [closeMenu, editor, stopUndoCapturing, targetBlockId],
   );
 
   const handleSetTextColor = useCallback(
     (colorId: string) => {
       if (!targetBlockId) return;
+      stopUndoCapturing();
       editor.updateBlock(targetBlockId, {
         props: { textColor: colorId },
       } as Parameters<typeof editor.updateBlock>[1]);
@@ -830,13 +866,18 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
       setLastColor(nextLast);
       saveLastBlockColor(nextLast);
       closeMenu();
+      queueMicrotask(() => {
+        stopUndoCapturing();
+        editor.focus();
+      });
     },
-    [closeMenu, editor, targetBlockId],
+    [closeMenu, editor, stopUndoCapturing, targetBlockId],
   );
 
   const handleSetBgColor = useCallback(
     (colorId: string) => {
       if (!targetBlockId) return;
+      stopUndoCapturing();
       editor.updateBlock(targetBlockId, {
         props: { backgroundColor: colorId },
       } as Parameters<typeof editor.updateBlock>[1]);
@@ -844,8 +885,12 @@ export function MerakSideMenu({ onActiveBlockChange, onCommentBlock }: MerakSide
       setLastColor(nextLast);
       saveLastBlockColor(nextLast);
       closeMenu();
+      queueMicrotask(() => {
+        stopUndoCapturing();
+        editor.focus();
+      });
     },
-    [closeMenu, editor, targetBlockId],
+    [closeMenu, editor, stopUndoCapturing, targetBlockId],
   );
 
   const searchableActions = useMemo(() => {
