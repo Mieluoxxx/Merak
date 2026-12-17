@@ -80,6 +80,7 @@ import {
   PenTool,
   Quote,
   Radical,
+  Scissors,
   Sigma,
   Trash2,
   Type,
@@ -102,7 +103,11 @@ import {
   type BlockTextLike,
   extractBlockPlainText,
 } from "./blockMetrics.js";
-import { cloneBlocksForDuplicate } from "./blockSelection.js";
+import {
+  cloneBlocksForDuplicate,
+  getMerakBlockClipboard,
+  setMerakBlockClipboard,
+} from "./blockSelection.js";
 import {
   areTocHeadingsEqual,
   extractDocumentHeadings,
@@ -1207,9 +1212,11 @@ function MarkdownEditorInner({
   const editorScrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const selectionControlRef = useRef<{
+    selectedIds: string[];
     setSelectedIds: (ids: string[]) => void;
     clearSelection: () => void;
   }>({
+    selectedIds: [],
     setSelectedIds: () => {},
     clearSelection: () => {},
   });
@@ -1761,7 +1768,45 @@ function MarkdownEditorInner({
         return;
       }
 
-      const plainText = event.clipboardData?.getData("text/plain")?.trim() ?? "";
+      const rawPlainText = event.clipboardData?.getData("text/plain") ?? "";
+      const cachedBlocks = getMerakBlockClipboard();
+      if (
+        cachedBlocks &&
+        cachedBlocks.blocks.length > 0 &&
+        rawPlainText === cachedBlocks.markdown
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const anchor = cursorBlock ?? editor.document.at(-1);
+        if (!anchor) return;
+        const clones = cloneBlocksForDuplicate(cachedBlocks.blocks) as MerakPartialBlock[];
+        let inserted: ReturnType<typeof editor.insertBlocks>;
+        if (
+          anchor.type === "paragraph" &&
+          extractBlockPlainText(anchor).trim() === "" &&
+          (!anchor.children || anchor.children.length === 0)
+        ) {
+          const result = editor.replaceBlocks([anchor.id], clones);
+          inserted = result.insertedBlocks;
+        } else {
+          inserted = editor.insertBlocks(clones, anchor.id, "after");
+        }
+        const lastInserted = inserted[inserted.length - 1];
+        if (lastInserted) {
+          queueMicrotask(() => {
+            try {
+              editor.setTextCursorPosition(lastInserted.id, "end");
+              editor.focus();
+            } catch {
+              editor.focus();
+            }
+          });
+        }
+        return;
+      }
+
+      const plainText = rawPlainText.trim();
       if (plainText && DIRECT_IMAGE_URL_REGEX.test(plainText)) {
         event.preventDefault();
         event.stopPropagation();
@@ -1860,6 +1905,7 @@ function MarkdownEditorInner({
       const isLatinKey = /^[a-z]$/.test(lowerKey);
       const isUndoKey = lowerKey === "z" || (!isLatinKey && event.code === "KeyZ");
       const isRedoYKey = lowerKey === "y" || (!isLatinKey && event.code === "KeyY");
+      const isCutKey = lowerKey === "x" || (!isLatinKey && event.code === "KeyX");
 
       if (mod && !event.altKey && (isUndoKey || (isRedoYKey && !event.shiftKey))) {
         event.preventDefault();
@@ -1869,6 +1915,42 @@ function MarkdownEditorInner({
           runEditorUndoRedo(isRedo ? "redo" : "undo");
         }
         return;
+      }
+
+      if (mod && !event.altKey && !event.shiftKey && isCutKey && !effectiveReadOnly) {
+        const marqueeIds = selectionControlRef.current.selectedIds;
+        if (marqueeIds.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          void handleBatchCutRef.current(marqueeIds);
+          return;
+        }
+
+        const pmSel = editor.prosemirrorState.selection;
+        const isNodeSelection = "node" in pmSel && Boolean((pmSel as { node?: unknown }).node);
+        if (pmSel.empty || isNodeSelection) {
+          const cursorBlock = editor.getTextCursorPosition()?.block;
+          if (!cursorBlock) return;
+          // Inside a code block with a collapsed caret, avoid cutting the whole multi-line block unexpectedly.
+          if (pmSel.empty && cursorBlock.type === "codeBlock") {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          const isEmptyLeafParagraph =
+            cursorBlock.type === "paragraph" &&
+            extractBlockPlainText(cursorBlock).trim() === "" &&
+            (!cursorBlock.children || cursorBlock.children.length === 0);
+          if (isEmptyLeafParagraph) {
+            if (editor.document.length > 1) {
+              editor.removeBlocks([cursorBlock.id]);
+              editor.focus();
+            }
+            return;
+          }
+          void handleBatchCutRef.current([cursorBlock.id]);
+          return;
+        }
       }
 
       if (readOnly) return;
@@ -2171,6 +2253,7 @@ function MarkdownEditorInner({
         blocks as unknown as readonly Record<string, unknown>[],
       );
       try {
+        setMerakBlockClipboard(markdown, blocks);
         await navigator.clipboard.writeText(markdown);
         toast.success(`Copied ${blocks.length} ${blocks.length === 1 ? "block" : "blocks"}`);
       } catch {
@@ -2179,6 +2262,43 @@ function MarkdownEditorInner({
     },
     [editor],
   );
+
+  const handleBatchCut = useCallback(
+    async (ids: string[]) => {
+      if (effectiveReadOnly || ids.length === 0) return;
+      const blocks = ids
+        .map((id) => editor.getBlock(id))
+        .filter((b): b is NonNullable<typeof b> => b !== undefined);
+      if (blocks.length === 0) return;
+      const markdown = serializeEditorToMerakMarkdown(
+        editor,
+        blocks as unknown as readonly Record<string, unknown>[],
+      );
+      try {
+        setMerakBlockClipboard(markdown, blocks);
+        await navigator.clipboard.writeText(markdown);
+        const idSet = new Set(blocks.map((b) => b.id));
+        const remainingTopLevel = editor.document.filter((b) => !idSet.has(b.id));
+        if (remainingTopLevel.length === 0) {
+          editor.replaceBlocks(
+            blocks.map((b) => b.id),
+            [{ type: "paragraph" }],
+          );
+        } else {
+          editor.removeBlocks(blocks.map((b) => b.id));
+        }
+        selectionControlRef.current.clearSelection();
+        editor.focus();
+        toast.success(`Cut ${blocks.length} ${blocks.length === 1 ? "block" : "blocks"}`);
+      } catch {
+        toast.error("Unable to cut blocks to clipboard");
+      }
+    },
+    [editor, effectiveReadOnly],
+  );
+
+  const handleBatchCutRef = useRef(handleBatchCut);
+  handleBatchCutRef.current = handleBatchCut;
 
   const handleBatchDuplicate = useCallback(
     (ids: string[]) => {
@@ -2234,11 +2354,13 @@ function MarkdownEditorInner({
     nodeId: node.id,
     highlightedBlockId: activeHandleBlockId,
     onCopySelected: handleBatchCopy,
+    onCutSelected: handleBatchCut,
     onDuplicateSelected: handleBatchDuplicate,
     onDeleteSelected: handleBatchDelete,
   });
 
   selectionControlRef.current = {
+    selectedIds: marquee.selectedIds,
     setSelectedIds: marquee.setSelectedIds,
     clearSelection: marquee.clearSelection,
   };
@@ -2585,6 +2707,17 @@ function MarkdownEditorInner({
                 <Copy size={13} />
                 <span>Copy</span>
               </Button>
+
+              {!readOnly ? (
+                <Button
+                  data-variant="ghost"
+                  {...stylex.props(styles.batchActionButton)}
+                  onClick={() => void handleBatchCut(marquee.selectedIds)}
+                >
+                  <Scissors size={13} />
+                  <span>Cut</span>
+                </Button>
+              ) : null}
 
               {!readOnly ? (
                 <Button

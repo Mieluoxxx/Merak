@@ -4,20 +4,18 @@ import {
   KeyboardSensor,
   PointerSensor,
   closestCenter,
+  pointerWithin,
+  useDraggable,
+  useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
   type DragMoveEvent,
   type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import type { NodeDetailDto, NodeTreeItemDto, NodeType } from "@merak/shared";
 import {
   AlertDialog,
@@ -59,6 +57,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Blocks,
   ChevronDown,
+  CornerDownRight,
   FileText,
   Folder,
   FolderOpen,
@@ -71,7 +70,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   createNode,
   deleteNode,
@@ -84,14 +83,18 @@ import {
 import { buildWorkspaceHref, isModifiedClick } from "../lib/preferences.js";
 import {
   buildNodeTree,
-  collectVisibleNodeIds,
   computeMovePlan,
+  computeMoveToRootEndPlan,
   getAncestorIds,
   getDescendantIds,
   indexTreeById,
   isDescendant,
   type DropIntent,
 } from "./tree-utils.js";
+
+const ROOT_DROP_ID = "__merak_tree_root_end__";
+const AUTO_EXPAND_HOVER_MS = 550;
+const OUTDENT_STEP_PX = 20;
 
 export interface NodeTreeProps {
   spaceId: string;
@@ -187,20 +190,102 @@ const styles = stylex.create({
     fontWeight: 500,
   },
   rowDragging: {
-    opacity: 0.4,
+    opacity: 0.35,
   },
   rowDropInside: {
     backgroundColor: colors.accentSubtle,
-    outline: `1px solid ${colors.accent}`,
+    boxShadow: `inset 0 0 0 1.5px ${colors.accent}`,
+    color: colors.text,
   },
-  rowDropBefore: {
-    boxShadow: `inset 0 2px 0 0 ${colors.accent}`,
-  },
-  rowDropAfter: {
-    boxShadow: `inset 0 -2px 0 0 ${colors.accent}`,
+  rowDropInsideParentHint: {
+    backgroundColor: colors.accentSubtle,
   },
   rowInvalidTarget: {
-    opacity: 0.45,
+    opacity: 0.4,
+  },
+  dropLine: {
+    position: "absolute",
+    right: "6px",
+    height: "2.5px",
+    borderRadius: "9999px",
+    backgroundColor: colors.accent,
+    pointerEvents: "none",
+    zIndex: 5,
+  },
+  dropLineBefore: {
+    top: "-2.5px",
+    left: "6px",
+  },
+  dropLineAfter: {
+    bottom: "-2.5px",
+    left: "6px",
+  },
+  dropLineInsideFirst: {
+    bottom: "-2.5px",
+    left: "28px",
+  },
+  dropLineDot: {
+    position: "absolute",
+    left: "-3.5px",
+    top: "50%",
+    transform: "translateY(-50%)",
+    width: "8px",
+    height: "8px",
+    borderRadius: "9999px",
+    backgroundColor: colors.accent,
+    boxShadow: `0 0 0 2px ${colors.bgSubtle}`,
+  },
+  nestBadge: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "3px",
+    height: "18px",
+    paddingInline: "6px",
+    borderRadius: "9999px",
+    backgroundColor: colors.accent,
+    color: colors.accentText,
+    fontSize: "10.5px",
+    fontWeight: 600,
+    lineHeight: 1,
+    flexShrink: 0,
+    pointerEvents: "none",
+  },
+  rootDropZone: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: "26px",
+    marginTop: "4px",
+    paddingInline: space.sm,
+    borderRadius: radius.sm,
+    borderWidth: "1px",
+    borderStyle: "dashed",
+    borderColor: colors.border,
+    color: colors.textSubtle,
+    fontSize: font.sizeXs,
+    transition: "background-color 120ms ease, border-color 120ms ease, color 120ms ease",
+  },
+  rootDropZoneActive: {
+    borderStyle: "solid",
+    borderColor: colors.accent,
+    backgroundColor: colors.accentSubtle,
+    color: colors.accent,
+    fontWeight: 500,
+  },
+  overlayIntentBadge: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "3px",
+    marginLeft: "4px",
+    paddingBlock: "2px",
+    paddingInline: "6px",
+    borderRadius: "9999px",
+    backgroundColor: colors.accentSubtle,
+    color: colors.accent,
+    fontSize: "11px",
+    fontWeight: 600,
+    lineHeight: 1.1,
+    whiteSpace: "nowrap",
   },
   dragHandle: {
     display: "inline-flex",
@@ -362,6 +447,28 @@ function NodeTypeIcon({
   }
 }
 
+function RootDropZone({
+  isNestedDrag,
+  isOver,
+}: {
+  isNestedDrag: boolean;
+  isOver: boolean;
+}) {
+  const { setNodeRef } = useDroppable({
+    id: ROOT_DROP_ID,
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      data-merak-tree-root-drop="true"
+      {...stylex.props(styles.rootDropZone, isOver && styles.rootDropZoneActive)}
+    >
+      {isNestedDrag ? "Drop here for top level" : "Drop here to move to bottom"}
+    </div>
+  );
+}
+
 interface SortableTreeBranchProps {
   node: NodeTreeItemDto;
   selectedNodeId: string | null;
@@ -400,42 +507,73 @@ function SortableTreeBranch({
   const isBranch = hasChildren || isFolder;
   const isExpanded = expandedSet.has(node.id);
   const isSelected = selectedNodeId === node.id;
-  const isInvalidTarget = activeDragId !== null && invalidDropIds.has(node.id);
+  const isAnyDragging = activeDragId !== null;
+  const isInvalidTarget = isAnyDragging && invalidDropIds.has(node.id);
   const isOver = overNodeId === node.id && !isInvalidTarget && activeDragId !== node.id;
 
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const {
+    attributes,
+    listeners,
+    setNodeRef: setDraggableRef,
+    isDragging,
+  } = useDraggable({
     id: node.id,
     disabled: readOnly,
   });
 
-  const sortableStyle = {
-    transform: CSS.Translate.toString(transform),
-    transition,
-  };
+  const { setNodeRef: setDroppableRef } = useDroppable({
+    id: node.id,
+    disabled: readOnly || isInvalidTarget,
+  });
+
+  const setRowRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      setDraggableRef(el);
+      setDroppableRef(el);
+    },
+    [setDraggableRef, setDroppableRef],
+  );
 
   return (
     <TreeItem value={node.id} branch={isBranch} label={node.title}>
       <div
-        ref={setNodeRef}
-        style={sortableStyle}
+        ref={setRowRef}
         data-node-id={node.id}
         data-merak-tree-row="true"
+        data-drop-intent={isOver && dropIntent ? dropIntent : undefined}
+        {...(!readOnly ? listeners : {})}
         {...stylex.props(
           styles.rowShell,
           isSelected && styles.rowSelected,
           isDragging && styles.rowDragging,
           isInvalidTarget && styles.rowInvalidTarget,
           isOver && dropIntent === "inside" && styles.rowDropInside,
-          isOver && dropIntent === "before" && styles.rowDropBefore,
-          isOver && dropIntent === "after" && styles.rowDropAfter,
+          isOver && dropIntent === "inside-first" && styles.rowDropInsideParentHint,
         )}
       >
+        {isOver && dropIntent === "before" ? (
+          <div aria-hidden="true" {...stylex.props(styles.dropLine, styles.dropLineBefore)}>
+            <span {...stylex.props(styles.dropLineDot)} />
+          </div>
+        ) : null}
+
+        {isOver && dropIntent === "after" ? (
+          <div aria-hidden="true" {...stylex.props(styles.dropLine, styles.dropLineAfter)}>
+            <span {...stylex.props(styles.dropLineDot)} />
+          </div>
+        ) : null}
+
+        {isOver && dropIntent === "inside-first" ? (
+          <div aria-hidden="true" {...stylex.props(styles.dropLine, styles.dropLineInsideFirst)}>
+            <span {...stylex.props(styles.dropLineDot)} />
+          </div>
+        ) : null}
+
         {!readOnly ? (
           <button
             type="button"
             aria-label={`Drag ${node.title}`}
             {...attributes}
-            {...listeners}
             {...stylex.props(styles.dragHandle)}
           >
             <GripVertical size={12} />
@@ -443,7 +581,10 @@ function SortableTreeBranch({
         ) : null}
 
         {isBranch ? (
-          <TreeItemIndicator {...stylex.props(styles.indicator)}>
+          <TreeItemIndicator
+            onPointerDown={(event) => event.stopPropagation()}
+            {...stylex.props(styles.indicator)}
+          >
             <ChevronDown size={13} />
           </TreeItemIndicator>
         ) : (
@@ -460,6 +601,7 @@ function SortableTreeBranch({
               activeSpaceId: node.spaceId,
               selectedNodeId: node.id,
             })}
+            draggable={false}
             aria-current={isSelected ? "page" : undefined}
             onClick={(event) => {
               if (isModifiedClick(event)) {
@@ -481,8 +623,16 @@ function SortableTreeBranch({
           </a>
         </TreeItemLabel>
 
-        {!readOnly ? (
-          <div {...stylex.props(styles.rowActions)}>
+        {isOver && dropIntent === "inside" ? (
+          <span {...stylex.props(styles.nestBadge)}>
+            <CornerDownRight size={10} aria-hidden="true" />
+            <span>Child</span>
+          </span>
+        ) : !readOnly && !isAnyDragging ? (
+          <div
+            onPointerDown={(event) => event.stopPropagation()}
+            {...stylex.props(styles.rowActions)}
+          >
           <Menu>
             <MenuTrigger
               data-variant="ghost"
@@ -613,17 +763,74 @@ function SortableTreeBranch({
   );
 }
 
-function detectDropIntent(event: DragOverEvent | DragMoveEvent): DropIntent {
-  const overRect = event.over?.rect;
-  const activeRect = event.active.rect.current.translated ?? event.active.rect.current.initial;
-  if (!overRect || !activeRect || overRect.height <= 0) {
-    return "inside";
+interface ResolvedDropTarget {
+  targetId: string;
+  intent: DropIntent;
+}
+
+function resolveTreeDropTarget(
+  event: DragOverEvent | DragMoveEvent,
+  pointer: { x: number; y: number } | null,
+  nodeMap: ReadonlyMap<string, NodeTreeItemDto>,
+  expandedSet: ReadonlySet<string>,
+  invalidDropIds: ReadonlySet<string>,
+): ResolvedDropTarget | null {
+  if (!event.over) return null;
+  const rawOverId = String(event.over.id);
+  if (rawOverId === ROOT_DROP_ID) {
+    return { targetId: ROOT_DROP_ID, intent: "after" };
   }
-  const activeCenterY = activeRect.top + activeRect.height / 2;
-  const relativeY = (activeCenterY - overRect.top) / overRect.height;
-  if (relativeY < 0.25) return "before";
-  if (relativeY > 0.75) return "after";
-  return "inside";
+  if (invalidDropIds.has(rawOverId)) {
+    return null;
+  }
+
+  const overNode = nodeMap.get(rawOverId);
+  const overRect = event.over.rect;
+  const activeRect = event.active.rect.current.translated ?? event.active.rect.current.initial;
+  if (!overNode || !overRect || overRect.height <= 0) {
+    return { targetId: rawOverId, intent: "inside" };
+  }
+
+  const pointerY =
+    pointer?.y ?? (activeRect ? activeRect.top + activeRect.height / 2 : overRect.top + overRect.height / 2);
+  const pointerX =
+    pointer?.x ?? (activeRect ? activeRect.left + activeRect.width / 2 : overRect.left + overRect.width / 2);
+
+  const relativeY = (pointerY - overRect.top) / overRect.height;
+  const edgeThreshold = overNode.type === "folder" ? 0.28 : 0.32;
+
+  if (relativeY <= edgeThreshold) {
+    return { targetId: rawOverId, intent: "before" };
+  }
+
+  if (relativeY >= 1 - edgeThreshold) {
+    const isExpandedWithChildren = expandedSet.has(rawOverId) && overNode.children.length > 0;
+    if (isExpandedWithChildren && pointerX >= overRect.left + 12) {
+      return { targetId: rawOverId, intent: "inside-first" };
+    }
+
+    // Allow outdenting by pulling pointer left when hovering the bottom of the last child in a nested group.
+    if (overNode.parentId && pointerX < overRect.left - 4) {
+      let stepsLeft = Math.max(1, Math.floor((overRect.left - pointerX) / OUTDENT_STEP_PX) + 1);
+      let candidate = overNode;
+      while (stepsLeft > 0 && candidate.parentId) {
+        const parent = nodeMap.get(candidate.parentId);
+        if (!parent || invalidDropIds.has(parent.id)) break;
+        const siblings = parent.children;
+        const isLastChild = siblings[siblings.length - 1]?.id === candidate.id;
+        if (!isLastChild) break;
+        candidate = parent;
+        stepsLeft -= 1;
+      }
+      if (candidate.id !== overNode.id) {
+        return { targetId: candidate.id, intent: "after" };
+      }
+    }
+
+    return { targetId: rawOverId, intent: "after" };
+  }
+
+  return { targetId: rawOverId, intent: "inside" };
 }
 
 export const NodeTree = memo(function NodeTree({
@@ -696,14 +903,11 @@ export const NodeTree = memo(function NodeTree({
     });
   }, [roots, selectedNodeId]);
 
-  const visibleNodeIds = useMemo(
-    () => collectVisibleNodeIds(roots, expandedSet),
-    [roots, expandedSet],
-  );
-
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [overNodeId, setOverNodeId] = useState<string | null>(null);
   const [dropIntent, setDropIntent] = useState<DropIntent | null>(null);
+  const dropTargetRef = useRef<ResolvedDropTarget | null>(null);
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
 
   const [renameTarget, setRenameTarget] = useState<NodeTreeItemDto | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
@@ -714,9 +918,50 @@ export const NodeTree = memo(function NodeTree({
     [activeDragId, roots],
   );
 
+  // Track real pointer coordinates during drag for accurate edge/nest/outdent detection.
+  useEffect(() => {
+    if (!activeDragId) {
+      pointerRef.current = null;
+      return;
+    }
+    const handlePointerMove = (event: PointerEvent) => {
+      pointerRef.current = { x: event.clientX, y: event.clientY };
+    };
+    window.addEventListener("pointermove", handlePointerMove, { passive: true });
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+    };
+  }, [activeDragId]);
+
+  // Auto-expand collapsed folders or parent nodes when hovering "inside" during drag.
+  useEffect(() => {
+    if (!activeDragId || !overNodeId || overNodeId === ROOT_DROP_ID || dropIntent !== "inside") {
+      return;
+    }
+    if (expandedSet.has(overNodeId) || invalidDropIds.has(overNodeId)) {
+      return;
+    }
+    const target = nodeMap.get(overNodeId);
+    if (!target || (target.type !== "folder" && target.children.length === 0)) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setExpandedIds((prev) => (prev.includes(overNodeId) ? prev : [...prev, overNodeId]));
+    }, AUTO_EXPAND_HOVER_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeDragId, dropIntent, expandedSet, invalidDropIds, nodeMap, overNodeId]);
+
+  const treeCollisionDetection: CollisionDetection = useCallback((args) => {
+    const pointerHits = pointerWithin(args);
+    if (pointerHits.length > 0) {
+      return pointerHits;
+    }
+    return closestCenter(args);
+  }, []);
+
   const sensors = useSensors(
     useSensor(PointerSensor, {
-      activationConstraint: { distance: 5 },
+      activationConstraint: { distance: 6 },
     }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
@@ -802,45 +1047,61 @@ export const NodeTree = memo(function NodeTree({
     });
   };
 
+  const updateDropTarget = useCallback((resolved: ResolvedDropTarget | null) => {
+    dropTargetRef.current = resolved;
+    setOverNodeId(resolved?.targetId ?? null);
+    setDropIntent(resolved?.intent ?? null);
+  }, []);
+
   const handleDragStart = (event: DragStartEvent) => {
+    const activator = event.activatorEvent;
+    if (activator instanceof PointerEvent || activator instanceof MouseEvent) {
+      pointerRef.current = { x: activator.clientX, y: activator.clientY };
+    }
     setActiveDragId(String(event.active.id));
-    setOverNodeId(null);
-    setDropIntent(null);
+    updateDropTarget(null);
   };
 
   const handleDragOver = (event: DragOverEvent) => {
-    if (!event.over) {
-      setOverNodeId(null);
-      setDropIntent(null);
-      return;
-    }
-    setOverNodeId(String(event.over.id));
-    setDropIntent(detectDropIntent(event));
+    updateDropTarget(
+      resolveTreeDropTarget(event, pointerRef.current, nodeMap, expandedSet, invalidDropIds),
+    );
   };
 
   const handleDragMove = (event: DragMoveEvent) => {
-    if (!event.over) return;
-    setOverNodeId(String(event.over.id));
-    setDropIntent(detectDropIntent(event));
+    updateDropTarget(
+      resolveTreeDropTarget(event, pointerRef.current, nodeMap, expandedSet, invalidDropIds),
+    );
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     const draggedId = String(event.active.id);
-    const targetId = event.over ? String(event.over.id) : null;
-    const intent = dropIntent ?? "inside";
+    const resolved = dropTargetRef.current;
 
     setActiveDragId(null);
-    setOverNodeId(null);
-    setDropIntent(null);
+    updateDropTarget(null);
 
-    if (!targetId || draggedId === targetId) return;
+    if (!resolved) return;
 
-    if (isDescendant(roots, draggedId, targetId)) {
+    if (resolved.targetId === ROOT_DROP_ID) {
+      const plan = computeMoveToRootEndPlan(roots, draggedId);
+      if (!plan) return;
+      moveMutation.mutate({
+        nodeId: plan.nodeId,
+        parentId: plan.parentId,
+        sortOrder: plan.sortOrder,
+      });
+      return;
+    }
+
+    if (draggedId === resolved.targetId) return;
+
+    if (isDescendant(roots, draggedId, resolved.targetId)) {
       toast.error("Cannot move a node into itself or one of its descendants.");
       return;
     }
 
-    const plan = computeMovePlan(roots, draggedId, targetId, intent);
+    const plan = computeMovePlan(roots, draggedId, resolved.targetId, resolved.intent);
     if (!plan) return;
 
     moveMutation.mutate({
@@ -916,64 +1177,86 @@ export const NodeTree = memo(function NodeTree({
       ) : (
         <DndContext
           sensors={sensors}
-          collisionDetection={closestCenter}
+          collisionDetection={treeCollisionDetection}
           onDragStart={handleDragStart}
           onDragOver={handleDragOver}
           onDragMove={handleDragMove}
           onDragEnd={handleDragEnd}
           onDragCancel={() => {
             setActiveDragId(null);
-            setOverNodeId(null);
-            setDropIntent(null);
+            updateDropTarget(null);
           }}
         >
-          <SortableContext items={visibleNodeIds} strategy={verticalListSortingStrategy}>
-            <Tree
-              mode="single"
-              aria-label="Space document tree"
-              value={selectedNodeId}
-              current={selectedNodeId}
-              expanded={expandedIds}
-              expandOnPress={false}
-              onExpandedChange={(nextExpanded) => setExpandedIds(nextExpanded)}
-              onValueChange={(nextValue) => {
-                if (typeof nextValue === "string") {
-                  onSelectNode(nextValue, spaceId);
-                }
-              }}
-              onAction={(value) => onSelectNode(value, spaceId)}
-              {...stylex.props(styles.treeRoot)}
-            >
-              {roots.map((node) => (
-                <SortableTreeBranch
-                  key={node.id}
-                  node={node}
-                  selectedNodeId={selectedNodeId}
-                  readOnly={readOnly}
-                  expandedSet={expandedSet}
-                  activeDragId={activeDragId}
-                  overNodeId={overNodeId}
-                  dropIntent={dropIntent}
-                  invalidDropIds={invalidDropIds}
-                  onSelect={(nodeId) => onSelectNode(nodeId, spaceId)}
-                  onPrefetch={handlePrefetchNode}
-                  onToggleExpand={toggleExpand}
-                  onCreateChild={(parentId, type) => handleCreateNode(parentId, type)}
-                  onStartRename={(target) => {
-                    setRenameTarget(target);
-                    setRenameTitle(target.title);
-                  }}
-                  onStartDelete={(target) => setDeleteTarget(target)}
-                />
-              ))}
-            </Tree>
-          </SortableContext>
+          <Tree
+            mode="single"
+            aria-label="Space document tree"
+            value={selectedNodeId}
+            current={selectedNodeId}
+            expanded={expandedIds}
+            expandOnPress={false}
+            onExpandedChange={(nextExpanded) => setExpandedIds(nextExpanded)}
+            onValueChange={(nextValue) => {
+              if (typeof nextValue === "string") {
+                onSelectNode(nextValue, spaceId);
+              }
+            }}
+            onAction={(value) => onSelectNode(value, spaceId)}
+            {...stylex.props(styles.treeRoot)}
+          >
+            {roots.map((node) => (
+              <SortableTreeBranch
+                key={node.id}
+                node={node}
+                selectedNodeId={selectedNodeId}
+                readOnly={readOnly}
+                expandedSet={expandedSet}
+                activeDragId={activeDragId}
+                overNodeId={overNodeId}
+                dropIntent={dropIntent}
+                invalidDropIds={invalidDropIds}
+                onSelect={(nodeId) => onSelectNode(nodeId, spaceId)}
+                onPrefetch={handlePrefetchNode}
+                onToggleExpand={toggleExpand}
+                onCreateChild={(parentId, type) => handleCreateNode(parentId, type)}
+                onStartRename={(target) => {
+                  setRenameTarget(target);
+                  setRenameTitle(target.title);
+                }}
+                onStartDelete={(target) => setDeleteTarget(target)}
+              />
+            ))}
+          </Tree>
 
-          <DragOverlay>
+          {activeDragNode ? (
+            <RootDropZone
+              isNestedDrag={activeDragNode.parentId !== null}
+              isOver={overNodeId === ROOT_DROP_ID}
+            />
+          ) : null}
+
+          <DragOverlay dropAnimation={null}>
             {activeDragNode ? (
               <div {...stylex.props(styles.overlayCard)}>
                 <NodeTypeIcon type={activeDragNode.type} />
                 <span>{activeDragNode.title}</span>
+                {overNodeId === ROOT_DROP_ID ? (
+                  <span {...stylex.props(styles.overlayIntentBadge)}>
+                    {activeDragNode.parentId !== null ? "Top level" : "Bottom"}
+                  </span>
+                ) : overNodeId && dropIntent ? (
+                  <span {...stylex.props(styles.overlayIntentBadge)}>
+                    {dropIntent === "inside" || dropIntent === "inside-first" ? (
+                      <>
+                        <CornerDownRight size={10} aria-hidden="true" />
+                        <span>Child</span>
+                      </>
+                    ) : dropIntent === "before" ? (
+                      "Sibling · Above"
+                    ) : (
+                      "Sibling · Below"
+                    )}
+                  </span>
+                ) : null}
               </div>
             ) : null}
           </DragOverlay>

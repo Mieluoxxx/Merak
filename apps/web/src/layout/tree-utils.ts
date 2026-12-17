@@ -10,7 +10,7 @@ export type NodeTreeInput = NodeSummaryDto & {
   children?: NodeTreeInput[];
 };
 
-export type DropIntent = "before" | "inside" | "after";
+export type DropIntent = "before" | "inside" | "inside-first" | "after";
 
 export interface FlattenedTreeRow {
   node: NodeTreeItemDto;
@@ -240,10 +240,21 @@ export function computeMovePlan(
     return null;
   }
 
-  if (intent === "inside") {
+  if (intent === "inside" || intent === "inside-first") {
     const existingChildren = targetNode.children
       .filter((child) => child.id !== draggedId)
       .sort(compareSortOrder);
+    if (intent === "inside-first") {
+      const firstChild = existingChildren[0] ?? null;
+      const sortOrder = computeSafeSortOrder(null, firstChild?.sortOrder ?? null);
+      return {
+        nodeId: draggedId,
+        parentId: targetNode.id,
+        sortOrder,
+        beforeNodeId: null,
+        afterNodeId: firstChild?.id ?? null,
+      };
+    }
     const lastChild = existingChildren[existingChildren.length - 1] ?? null;
     const sortOrder = computeSafeSortOrder(lastChild?.sortOrder ?? null, null);
     return {
@@ -286,6 +297,29 @@ export function computeMovePlan(
     sortOrder,
     beforeNodeId: beforeNode?.id ?? null,
     afterNodeId: afterNode?.id ?? null,
+  };
+}
+
+export function computeMoveToRootEndPlan(
+  roots: readonly NodeTreeItemDto[],
+  draggedId: string,
+): MoveNodePlan | null {
+  if (!draggedId) return null;
+  const nodeMap = indexTreeById(roots);
+  if (!nodeMap.has(draggedId)) return null;
+
+  const remainingRoots = roots
+    .filter((item) => item.id !== draggedId)
+    .sort(compareSortOrder);
+  const lastRoot = remainingRoots[remainingRoots.length - 1] ?? null;
+  const sortOrder = computeSafeSortOrder(lastRoot?.sortOrder ?? null, null);
+
+  return {
+    nodeId: draggedId,
+    parentId: null,
+    sortOrder,
+    beforeNodeId: lastRoot?.id ?? null,
+    afterNodeId: null,
   };
 }
 
