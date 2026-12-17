@@ -31,6 +31,7 @@ import {
   DEFAULT_NODE_APPEARANCE,
   extractCanvasText,
   type NodeDetailDto,
+  type NodeTreeItemDto,
   type NodeType,
 } from "@merak/shared";
 import {
@@ -59,6 +60,7 @@ import {
 } from "@merak/ui";
 import { colors, font, radius, shadow, space, zIndex } from "@merak/ui/tokens.stylex";
 import * as stylex from "@stylexjs/stylex";
+import { useQuery } from "@tanstack/react-query";
 import {
   Blocks,
   CheckSquare,
@@ -137,6 +139,11 @@ import {
 import { createMerakCodeHighlighter } from "./codeHighlighter.js";
 import { getCollabColorForUser, MerakYjsProvider } from "../lib/collab-provider.js";
 import { useWorkspaceRealtimeContext } from "../lib/ws.js";
+import {
+  fetchNode,
+  fetchSpaceTree,
+  workspaceQueryKeys,
+} from "../features/api/workspace-api.js";
 import { MerakFilePanel } from "./MerakFilePanel.js";
 import { MerakSideMenu } from "./MerakSideMenu.js";
 import { parseCanvasContent } from "./canvasParser.js";
@@ -173,12 +180,14 @@ import { formatMediaUrl, isNodeType, NODE_TYPE_META, useGlobalSaveShortcut } fro
 import { useBlockMarqueeSelection } from "./useBlockMarqueeSelection.js";
 
 interface MarkdownBlockContextValue {
+  spaceId: string;
   theme: "light" | "dark";
   onOpenNode: (nodeId: string) => void;
   resolveNode?: (nodeId: string) => Promise<NodeDetailDto | null>;
 }
 
 const MarkdownBlockContext = createContext<MarkdownBlockContextValue>({
+  spaceId: "",
   theme: "light",
   onOpenNode: () => {},
 });
@@ -432,6 +441,23 @@ function NodeTypeIcon({ type, size = 15 }: { type: NodeType; size?: number }) {
   }
 }
 
+function findNodeMetaInTree(
+  items: readonly NodeTreeItemDto[] | undefined,
+  targetId: string,
+): { title: string; type: NodeType } | null {
+  if (!items || !targetId) return null;
+  for (const item of items) {
+    if (item.id === targetId) {
+      return { title: item.title, type: item.type };
+    }
+    if (item.children && item.children.length > 0) {
+      const found = findNodeMetaInTree(item.children, targetId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function ChildNodeCardView({
   nodeId,
   nodeType,
@@ -441,8 +467,39 @@ function ChildNodeCardView({
   nodeType: NodeType;
   title: string;
 }) {
-  const { onOpenNode } = useContext(MarkdownBlockContext);
-  const meta = NODE_TYPE_META[nodeType];
+  const { spaceId, onOpenNode } = useContext(MarkdownBlockContext);
+
+  const selectTreeMeta = useCallback(
+    (items: NodeTreeItemDto[]) => findNodeMetaInTree(items, nodeId),
+    [nodeId],
+  );
+
+  const treeNodeQuery = useQuery({
+    queryKey: workspaceQueryKeys.tree(spaceId),
+    queryFn: () => fetchSpaceTree(spaceId),
+    enabled: Boolean(spaceId && nodeId),
+    select: selectTreeMeta,
+  });
+
+  const liveFromTree = treeNodeQuery.data ?? null;
+
+  const selectNodeMeta = useCallback(
+    (detail: NodeDetailDto) => ({ title: detail.title, type: detail.type }),
+    [],
+  );
+
+  const fallbackNodeQuery = useQuery({
+    queryKey: workspaceQueryKeys.node(nodeId),
+    queryFn: () => fetchNode(nodeId),
+    enabled: Boolean(nodeId && (!spaceId || (treeNodeQuery.isFetched && !liveFromTree))),
+    staleTime: 30_000,
+    retry: false,
+    select: selectNodeMeta,
+  });
+
+  const resolvedType: NodeType = liveFromTree?.type ?? fallbackNodeQuery.data?.type ?? nodeType;
+  const resolvedTitle = liveFromTree?.title ?? fallbackNodeQuery.data?.title ?? title;
+  const meta = NODE_TYPE_META[resolvedType];
 
   return (
     <button
@@ -454,8 +511,10 @@ function ChildNodeCardView({
       {...stylex.props(styles.childCardButton)}
     >
       <Inline gap="sm">
-        <NodeTypeIcon type={nodeType} size={16} />
-        <span {...stylex.props(styles.childCardTitle)}>{title || meta.defaultChildTitle}</span>
+        <NodeTypeIcon type={resolvedType} size={16} />
+        <span {...stylex.props(styles.childCardTitle)}>
+          {resolvedTitle || meta.defaultChildTitle}
+        </span>
         <Badge tone="accent">{meta.shortLabel}</Badge>
       </Inline>
       <Inline gap="xs">
@@ -2366,8 +2425,8 @@ function MarkdownEditorInner({
   };
 
   const blockContextValue = useMemo<MarkdownBlockContextValue>(
-    () => ({ theme, onOpenNode, resolveNode }),
-    [theme, onOpenNode, resolveNode],
+    () => ({ spaceId: node.spaceId, theme, onOpenNode, resolveNode }),
+    [node.spaceId, theme, onOpenNode, resolveNode],
   );
 
   return (
